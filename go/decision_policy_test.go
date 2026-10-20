@@ -177,7 +177,7 @@ func TestDecisionPolicyCorruptionRefusesAndPreserves(t *testing.T) {
 			case "oversized":
 				data = bytes.Repeat([]byte{' '}, MaxDecisionBytes+1)
 			case "unknown-profile":
-				data = bytes.Replace(data, []byte(DecisionProfile), []byte("future-profile"), 1)
+				data = bytes.Replace(data, []byte(DecisionProfile), []byte("rights-decisions@10"), 1)
 			case "unicode":
 				data = bytes.Replace(data, []byte("test-account"), []byte(`test-\ud800`), 1)
 			case "nonregular":

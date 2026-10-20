@@ -53,6 +53,8 @@ func ParseChangeRequestOutcome(word string) (ChangeRequestOutcome, bool) {
 
 type ChangeRequestPage = wire.ChangeRequestPage
 type ChangeRequestState = wire.ChangeRequestState
+type CompiledDefault = wire.CompiledDefault
+type CompiledDefaultPage = wire.CompiledDefaultPage
 type DecisionOutcome = wire.DecisionOutcome
 
 const DecisionOutcomePermitted = wire.DecisionOutcomePermitted
@@ -149,5 +151,6 @@ const ServiceErrorCodeUnknownVersion = wire.ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService = wire.ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod = wire.ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode = wire.ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal = wire.ServiceErrorCodeInternal
 
 func ServiceErrorCodeValues() []ServiceErrorCode { return wire.ServiceErrorCodeValues() }

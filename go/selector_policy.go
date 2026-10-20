@@ -37,6 +37,13 @@ func selectorExpired(r selectorRule, now time.Time) bool {
 func (p *DecisionPolicy) sameSelectorSubject(r selectorRule, s wire.Subject, revision string) bool {
 	return sameTarget(decisionRule{Subject: r.Subject}, s, "", "", p.decisionKeys(revision, s.Program))
 }
+
+// selectorRuleReaches is sameSelectorSubject for a typed rule that decides:
+// a deny matches the caller as sameRuleTarget does (ruling 2026-12-06
+// program-key-links).
+func (p *DecisionPolicy) selectorRuleReaches(r selectorRule, s wire.Subject, revision string) bool {
+	return sameRuleTarget(decisionRule{Subject: r.Subject, Permit: r.Permit}, s, "", "", p.decisionKeys(revision, s.Program))
+}
 func (p *DecisionPolicy) sameSelector(r selectorRule, s wire.Subject, selection wire.PermissionSelection, revision string, exact bool) bool {
 	if r.Selection.Permission != selection.Permission || r.Selection.Selector.Kind != selection.Selector.Kind || !p.sameSelectorSubject(r, s, revision) {
 		return false
@@ -134,6 +141,14 @@ func (p *DecisionPolicy) checkBatchInput(req wire.CheckBatchRequest) bool {
 // snapshot and one service clock sample decide all resources; that read is the
 // authority linearization boundary. No provider callback or Ask is made.
 func (p *DecisionPolicy) CheckBatchContext(ctx context.Context, subject wire.Subject, req wire.CheckBatchRequest) wire.BatchDecision {
+	finish := p.lifetime.beginRead()
+	if finish == nil {
+		return wire.BatchDecision{Outcome: wire.BatchCheckOutcomeUnavailable, Outcomes: []wire.DecisionOutcome{}}
+	}
+	defer finish()
+	if p.deferredNativeDecision(ctx, subject) != nil {
+		return wire.BatchDecision{Outcome: wire.BatchCheckOutcomeUnavailable, Outcomes: []wire.DecisionOutcome{}}
+	}
 	if p.Definitions == nil || !p.Definitions.HasSelectors() {
 		return wire.BatchDecision{Outcome: wire.BatchCheckOutcomeUnavailable, Outcomes: []wire.DecisionOutcome{}}
 	}
@@ -153,27 +168,31 @@ func (p *DecisionPolicy) CheckBatchContext(ctx context.Context, subject wire.Sub
 	if e != nil || !p.checkBatchInput(req) {
 		return wire.BatchDecision{Outcome: wire.BatchCheckOutcomeInvalid, Outcomes: []wire.DecisionOutcome{}}
 	}
-	f, revision, e := p.readDecisionContext(ctx)
+	// The caller's own typed rules are its rule subject's (RIGHTS-A8);
+	// defaults stay the caller's.
+	binding := p.ruleSubject(ctx, s, false)
+	f, revision, e := p.readDecisionAdmitted(ctx)
 	if e != nil {
 		return wire.BatchDecision{Outcome: wire.BatchCheckOutcomeUnavailable, Outcomes: []wire.DecisionOutcome{}}
 	}
 	if req.ExpectedRevision != "" && req.ExpectedRevision != revision {
 		return wire.BatchDecision{Outcome: wire.BatchCheckOutcomeConflict, Revision: revision, Outcomes: []wire.DecisionOutcome{}}
 	}
+	binding = p.observePublisherHold(binding)
 	now := p.now()
 	out := wire.BatchDecision{Outcome: wire.BatchCheckOutcomeChecked, Revision: revision, Outcomes: make([]wire.DecisionOutcome, len(req.Resources))}
 	elevated := everyActionTyped{p: p, ctx: ctx, f: f, s: s}
 	if req.CollectionAdmission != nil {
-		v, ok := p.typedDecision(f, revision, s, *req.CollectionAdmission, nil, true, now)
-		v = elevated.apply(v)
+		selection := wire.PermissionSelection{Permission: *req.CollectionAdmission, Selector: wire.ResourceSelector{Kind: wire.ResourceSelectorKindAll}}
+		v, ok := p.typedDecisionForBinding(f, revision, binding, selection, now, &elevated, false)
 		if !ok {
 			return wire.BatchDecision{Outcome: wire.BatchCheckOutcomeUnavailable, Outcomes: []wire.DecisionOutcome{}}
 		}
 		out.CollectionOutcome = &v
 	}
 	for i, r := range req.Resources {
-		v, ok := p.typedDecision(f, revision, s, r.Permission, r.Target, false, now)
-		v = elevated.apply(v)
+		selection := wire.PermissionSelection{Permission: r.Permission, Selector: wire.ResourceSelector{Kind: wire.ResourceSelectorKindOne, Target: r.Target}}
+		v, ok := p.typedDecisionForBinding(f, revision, binding, selection, now, &elevated, false)
 		if !ok {
 			// RIGHTS-R26 with RIGHTS-R19: an unevaluable Block refuses the
 			// whole reply, with no outcomes and no revision.
@@ -189,6 +208,14 @@ func (p *DecisionPolicy) CheckBatchContext(ctx context.Context, subject wire.Sub
 // blocked target names. Normal CheckBatch collection admission keeps One blocks
 // as per-concrete restrictions. Both paths use the shared owner and one snapshot.
 func (p *DecisionPolicy) CheckPermissionEffectContext(ctx context.Context, effect wire.PermissionEffect, expected string) wire.BatchDecision {
+	finish := p.lifetime.beginRead()
+	if finish == nil {
+		return wire.BatchDecision{Outcome: wire.BatchCheckOutcomeUnavailable, Outcomes: []wire.DecisionOutcome{}}
+	}
+	defer finish()
+	if p.deferredNativeDecision(ctx, effect.Subject) != nil {
+		return wire.BatchDecision{Outcome: wire.BatchCheckOutcomeUnavailable, Outcomes: []wire.DecisionOutcome{}}
+	}
 	if p.Definitions == nil || !p.Definitions.ValidPermissionEffect(effect) || expected != "" && !boundedDecisionString(expected, 128) {
 		return wire.BatchDecision{Outcome: wire.BatchCheckOutcomeInvalid, Outcomes: []wire.DecisionOutcome{}}
 	}
@@ -196,28 +223,24 @@ func (p *DecisionPolicy) CheckPermissionEffectContext(ctx context.Context, effec
 	if e != nil {
 		return wire.BatchDecision{Outcome: wire.BatchCheckOutcomeInvalid, Outcomes: []wire.DecisionOutcome{}}
 	}
-	f, revision, e := p.readDecisionContext(ctx)
+	binding := p.ruleSubject(ctx, s, false)
+	f, revision, e := p.readDecisionAdmitted(ctx)
 	if e != nil {
 		return wire.BatchDecision{Outcome: wire.BatchCheckOutcomeUnavailable, Outcomes: []wire.DecisionOutcome{}}
 	}
 	if expected != "" && expected != revision {
 		return wire.BatchDecision{Outcome: wire.BatchCheckOutcomeConflict, Revision: revision, Outcomes: []wire.DecisionOutcome{}}
 	}
+	binding = p.observePublisherHold(binding)
 	now := p.now()
 	out := wire.BatchDecision{Outcome: wire.BatchCheckOutcomeChecked, Revision: revision, Outcomes: make([]wire.DecisionOutcome, len(effect.Selections))}
 	elevated := everyActionTyped{p: p, ctx: ctx, f: f, s: s}
 	for i, selection := range effect.Selections {
-		collection := selection.Selector.Kind == wire.ResourceSelectorKindAll
-		outcome, ok := p.typedDecision(f, revision, s, selection.Permission, selection.Selector.Target, collection, now)
-		outcome = elevated.apply(outcome)
-		blocked, blockOK := p.consentBlockForSelection(f, revision, s, selection, now)
-		if !ok || !blockOK {
+		outcome, ok := p.typedDecisionForBinding(f, revision, binding, selection, now, &elevated, true)
+		if !ok {
 			// RIGHTS-R26 with RIGHTS-R19: an unevaluable Block refuses the
 			// whole admission, with no outcomes and no revision.
 			return wire.BatchDecision{Outcome: wire.BatchCheckOutcomeUnavailable, Outcomes: []wire.DecisionOutcome{}}
-		}
-		if blocked {
-			outcome = wire.DecisionOutcomeDenied
 		}
 		out.Outcomes[i] = outcome
 	}
@@ -228,15 +251,31 @@ func (p *DecisionPolicy) CheckPermissionEffectContext(ctx context.Context, effec
 // intersection at their respective single policy snapshots. ok is false when a
 // Block cannot be evaluated (RIGHTS-R26).
 func (p *DecisionPolicy) consentBlockForSelection(f decisionFile, revision string, s wire.Subject, selection wire.PermissionSelection, now time.Time) (blocked, ok bool) {
+	blocked, ok = p.consentBlockFor(f, revision, s, selection, now, false)
+	app, isBox := boxAppOf(s)
+	if !isBox || blocked || !ok {
+		return blocked, ok
+	}
+	// A box with no rule of its own on the selection takes its app's
+	// blocks (RIGHTS-B1).
+	collection := selection.Selector.Kind == wire.ResourceSelectorKindAll
+	if own, ok := p.typedDecisionFor(f, revision, s, selection.Permission, selection.Selector.Target, collection, now, false); !ok || own != wire.DecisionOutcomeNotGranted {
+		return false, ok
+	}
+	return p.consentBlockFor(f, revision, app, selection, now, false)
+}
+
+func (p *DecisionPolicy) consentBlockFor(f decisionFile, revision string, s wire.Subject, selection wire.PermissionSelection, now time.Time, held bool) (blocked, ok bool) {
 	if remoteSubject(s) {
 		return p.remoteSelectorBlock(f, revision, s, selection.Permission, selection.Selector.Target, now), true
 	}
 	collection := selection.Selector.Kind == wire.ResourceSelectorKindAll
-	if blocked, ok := p.legacyBlockForTyped(f, revision, s, selection.Permission, selection.Selector.Target, collection, now); blocked || !ok {
-		return blocked, ok
+	blocked, evaluated := p.legacyBlockForTyped(f, revision, s, selection.Permission, selection.Selector.Target, collection, now, held)
+	if blocked || !held && !evaluated {
+		return blocked, evaluated
 	}
 	for _, r := range f.SelectorRules {
-		if r.Permit || r.Selection.Permission != selection.Permission || selectorExpired(r, now) || !p.sameSelectorSubject(r, s, revision) {
+		if r.Permit || r.Selection.Permission != selection.Permission || selectorExpired(r, now) || !sameRuleTarget(decisionRule{Subject: r.Subject}, s, "", "", p.decisionKeys(revision, s.Program)) {
 			continue
 		}
 		if collection || r.Selection.Selector.Kind == wire.ResourceSelectorKindAll {
@@ -244,6 +283,10 @@ func (p *DecisionPolicy) consentBlockForSelection(f decisionFile, revision strin
 		}
 		equal, ok := p.Definitions.sameTarget(selection.Permission, r.Selection.Selector.Target, selection.Selector.Target)
 		if !ok {
+			if held {
+				evaluated = false
+				continue
+			}
 			return false, false
 		}
 		if equal {
@@ -256,7 +299,7 @@ func (p *DecisionPolicy) consentBlockForSelection(f decisionFile, revision strin
 				continue
 			}
 			for _, r := range f.Rules {
-				if !r.Permit && r.Action == link.Action && !expired(r, now) && sameTarget(decisionRule{Subject: r.Subject}, s, "", "", p.decisionKeys(revision, s.Program)) {
+				if !r.Permit && r.Action == link.Action && !expired(r, now) && sameRuleTarget(decisionRule{Subject: r.Subject}, s, "", "", p.decisionKeys(revision, s.Program)) {
 					if _, ok := equivalenceProjection(link, r.Resource); ok {
 						return true, true
 					}
@@ -264,10 +307,15 @@ func (p *DecisionPolicy) consentBlockForSelection(f decisionFile, revision strin
 			}
 		}
 	}
-	return false, true
+	return false, evaluated
 }
 func (p *DecisionPolicy) DefinitionSnapshotContext(ctx context.Context) (string, []wire.SelectorPermissionDefinition, []wire.PermissionBundleDefinition, error) {
-	_, revision, e := p.readDecisionContext(ctx)
+	finish := p.lifetime.beginRead()
+	if finish == nil {
+		return "", nil, nil, errDecisionPolicyClosing
+	}
+	defer finish()
+	_, revision, e := p.readDecisionAdmitted(ctx)
 	if e != nil {
 		return "", nil, nil, e
 	}
@@ -277,11 +325,80 @@ func (p *DecisionPolicy) DefinitionSnapshotContext(ctx context.Context) (string,
 	return revision, p.Definitions.SelectorDefinitions(), p.Definitions.PermissionBundles(), nil
 }
 
-// typedDecision evaluates one typed target. ok is false when a Block cannot be
-// evaluated (RIGHTS-R26); the caller then refuses its whole reply, since an
-// evaluated outcome carries a revision and a refusal carries none (RIGHTS-R19,
-// RIGHTS-E2).
+// A hold can only refuse. Use the same snapshot for the path and publisher,
+// and keep a known Block even if another check could not be evaluated.
+func (p *DecisionPolicy) typedDecisionForBinding(f decisionFile, revision string, binding ruleSubjectBinding, selection wire.PermissionSelection, now time.Time, elevated *everyActionTyped, consent bool) (wire.DecisionOutcome, bool) {
+	if binding.preparationNeeded {
+		return wire.DecisionOutcomeUnavailable, false
+	}
+	check := func(subject wire.Subject) (wire.DecisionOutcome, bool) {
+		collection := selection.Selector.Kind == wire.ResourceSelectorKindAll
+		var outcome wire.DecisionOutcome
+		var ok bool
+		if binding.held {
+			outcome, ok = p.typedDecisionFor(f, revision, subject, selection.Permission, selection.Selector.Target, collection, now, true)
+		} else {
+			outcome, ok = p.typedDecision(f, revision, subject, selection.Permission, selection.Selector.Target, collection, now)
+		}
+		outcome = elevated.apply(selection.Permission.Action, outcome)
+		if consent {
+			if binding.held {
+				if outcome == wire.DecisionOutcomeUnknownAction {
+					return outcome, ok
+				}
+				blocked, evaluated := p.consentBlockFor(f, revision, subject, selection, now, true)
+				if blocked || outcome == wire.DecisionOutcomeDenied {
+					return wire.DecisionOutcomeDenied, true
+				}
+				return outcome, ok && evaluated
+			}
+			blocked, evaluated := p.consentBlockForSelection(f, revision, subject, selection, now)
+			if !ok || !evaluated {
+				return wire.DecisionOutcomeUnavailable, false
+			}
+			if blocked {
+				outcome = wire.DecisionOutcomeDenied
+			}
+		}
+		return outcome, ok
+	}
+	rule, ok := check(binding.rule)
+	if !binding.held {
+		return rule, ok
+	}
+	if binding.rule == binding.caller {
+		// Still honor a known path Block or action error. Publisher
+		// authority is unreadable, so the path alone cannot settle a permit.
+		if rule == wire.DecisionOutcomeDenied || rule == wire.DecisionOutcomeUnknownAction {
+			return rule, ok
+		}
+		return wire.DecisionOutcomeUnavailable, ok
+	}
+	path, pathOK := check(binding.caller)
+	outcome := heldPublisherOutcome(path, rule)
+	if outcome == wire.DecisionOutcomeDenied {
+		return outcome, true
+	}
+	if binding.moveStopped && outcome != wire.DecisionOutcomeUnknownAction {
+		outcome = wire.DecisionOutcomeUnavailable
+	}
+	// A target-local withheld permit is an evaluated refusal. An unknown
+	// Block still refuses the batch without a revision (RIGHTS-R26).
+	return outcome, ok && pathOK
+}
+
+// typedDecision evaluates one typed target. An unevaluable Block refuses the
+// reply without a revision (RIGHTS-R26, RIGHTS-R19, RIGHTS-E2). A box with no
+// rule of its own takes its app's outcome (RIGHTS-B1).
 func (p *DecisionPolicy) typedDecision(f decisionFile, revision string, s wire.Subject, k wire.PermissionKey, target []byte, collection bool, now time.Time) (outcome wire.DecisionOutcome, ok bool) {
+	outcome, ok = p.typedDecisionFor(f, revision, s, k, target, collection, now, false)
+	if app, isBox := boxAppOf(s); isBox && ok && outcome == wire.DecisionOutcomeNotGranted {
+		return p.typedDecisionFor(f, revision, app, k, target, collection, now, false)
+	}
+	return outcome, ok
+}
+
+func (p *DecisionPolicy) typedDecisionFor(f decisionFile, revision string, s wire.Subject, k wire.PermissionKey, target []byte, collection bool, now time.Time, held bool) (outcome wire.DecisionOutcome, ok bool) {
 	if !slices.Contains(p.catalogue(f), k.Action) {
 		return wire.DecisionOutcomeUnknownAction, true
 	}
@@ -289,7 +406,7 @@ func (p *DecisionPolicy) typedDecision(f decisionFile, revision string, s wire.S
 		if collection {
 			return wire.DecisionOutcomeNotGranted, true
 		}
-		if blocked, ok := p.legacyBlockForTyped(f, revision, s, k, target, false, now); !ok {
+		if blocked, ok := p.legacyBlockForTyped(f, revision, s, k, target, false, now, false); !ok {
 			return wire.DecisionOutcomeUnavailable, false
 		} else if blocked {
 			return wire.DecisionOutcomeDenied, true
@@ -297,7 +414,7 @@ func (p *DecisionPolicy) typedDecision(f decisionFile, revision string, s wire.S
 		permit := false
 		for _, r := range f.SelectorRules {
 			if r.Selection.Permission != k || r.Selection.Selector.Kind != wire.ResourceSelectorKindOne ||
-				selectorExpired(r, now) || !p.sameSelectorSubject(r, s, revision) || !bytes.Equal(r.Selection.Selector.Target, target) {
+				selectorExpired(r, now) || !p.selectorRuleReaches(r, s, revision) || !bytes.Equal(r.Selection.Selector.Target, target) {
 				continue
 			}
 			if !r.Permit {
@@ -310,20 +427,31 @@ func (p *DecisionPolicy) typedDecision(f decisionFile, revision string, s wire.S
 		}
 		return wire.DecisionOutcomeNotGranted, true
 	}
-	if blocked, ok := p.legacyBlockForTyped(f, revision, s, k, target, collection, now); !ok {
-		return wire.DecisionOutcomeUnavailable, false
-	} else if blocked {
+	blocked, evaluated := p.legacyBlockForTyped(f, revision, s, k, target, collection, now, held)
+	if blocked {
 		return wire.DecisionOutcomeDenied, true
 	}
+	if !held && !evaluated {
+		return wire.DecisionOutcomeUnavailable, false
+	}
 	permit := false
+	unknownPermit := false
 	for _, r := range f.SelectorRules {
-		if r.Selection.Permission != k || selectorExpired(r, now) || !p.sameSelectorSubject(r, s, revision) {
+		if r.Selection.Permission != k || selectorExpired(r, now) || !p.selectorRuleReaches(r, s, revision) {
 			continue
 		}
 		matches := r.Selection.Selector.Kind == wire.ResourceSelectorKindAll
 		if !matches && !collection {
 			equal, ok := p.Definitions.sameTarget(k, r.Selection.Selector.Target, target)
-			if !ok && !r.Permit {
+			if !ok {
+				if r.Permit {
+					unknownPermit = held
+					continue
+				}
+				if held {
+					evaluated = false
+					continue
+				}
 				return wire.DecisionOutcomeUnavailable, false
 			}
 			matches = ok && equal
@@ -335,6 +463,12 @@ func (p *DecisionPolicy) typedDecision(f decisionFile, revision string, s wire.S
 			return wire.DecisionOutcomeDenied, true
 		}
 		permit = true
+	}
+	if !evaluated {
+		return wire.DecisionOutcomeUnavailable, false
+	}
+	if unknownPermit {
+		return wire.DecisionOutcomeUnavailable, true
 	}
 	if permit {
 		return wire.DecisionOutcomePermitted, true
@@ -350,10 +484,11 @@ func equivalenceProjection(e LegacyEquivalence, resource string) ([]byte, bool) 
 
 // legacyBlockForTyped reports a live exact Block on the typed target; ok is
 // false when one cannot be evaluated (RIGHTS-R26).
-func (p *DecisionPolicy) legacyBlockForTyped(f decisionFile, revision string, s wire.Subject, k wire.PermissionKey, target []byte, collection bool, now time.Time) (blocked, ok bool) {
+func (p *DecisionPolicy) legacyBlockForTyped(f decisionFile, revision string, s wire.Subject, k wire.PermissionKey, target []byte, collection bool, now time.Time, held bool) (blocked, ok bool) {
 	if p.Definitions == nil || p.Definitions.selectors == nil {
 		return false, true
 	}
+	evaluated := true
 	for _, e := range p.Definitions.selectors.equivalents {
 		if e.Permission != k {
 			continue
@@ -362,7 +497,7 @@ func (p *DecisionPolicy) legacyBlockForTyped(f decisionFile, revision string, s 
 			continue
 		}
 		for _, r := range f.Rules {
-			if r.Permit || r.Action != e.Action || expired(r, now) || !sameTarget(decisionRule{Subject: r.Subject}, s, "", "", p.decisionKeys(revision, s.Program)) {
+			if r.Permit || r.Action != e.Action || expired(r, now) || !sameRuleTarget(decisionRule{Subject: r.Subject}, s, "", "", p.decisionKeys(revision, s.Program)) {
 				continue
 			}
 			mapped, ok := equivalenceProjection(e, r.Resource)
@@ -383,6 +518,10 @@ func (p *DecisionPolicy) legacyBlockForTyped(f decisionFile, revision string, s 
 			}
 			equal, ok := p.Definitions.sameTarget(k, mapped, target)
 			if !ok {
+				if held {
+					evaluated = false
+					continue
+				}
 				return false, false
 			}
 			if equal {
@@ -390,7 +529,7 @@ func (p *DecisionPolicy) legacyBlockForTyped(f decisionFile, revision string, s 
 			}
 		}
 	}
-	return false, true
+	return false, evaluated
 }
 func (p *DecisionPolicy) legacyOperationValid(req wire.LegacyOperationRequest, exact bool) bool {
 	if !ValidDecisionQuery(req.LegacyAction, req.LegacyResource) {
@@ -422,10 +561,11 @@ func (p *DecisionPolicy) legacyOperationValid(req wire.LegacyOperationRequest, e
 
 // typedBlockForLegacy reports a live typed Block on the legacy target; ok is
 // false when one cannot be evaluated (RIGHTS-R26).
-func (p *DecisionPolicy) typedBlockForLegacy(f decisionFile, revision string, s wire.Subject, req wire.LegacyOperationRequest, now time.Time) (blocked, ok bool) {
+func (p *DecisionPolicy) typedBlockForLegacy(f decisionFile, revision string, s wire.Subject, req wire.LegacyOperationRequest, now time.Time, held bool) (blocked, ok bool) {
 	if p.Definitions == nil || p.Definitions.selectors == nil {
 		return false, true
 	}
+	evaluated := true
 	for _, e := range p.Definitions.selectors.equivalents {
 		if e.Action != req.LegacyAction || req.ConcreteOperation != nil && e.Permission != req.ConcreteOperation.Permission {
 			continue
@@ -441,7 +581,7 @@ func (p *DecisionPolicy) typedBlockForLegacy(f decisionFile, revision string, s 
 			target = req.ConcreteOperation.Target
 		}
 		for _, r := range f.SelectorRules {
-			if r.Permit || r.Selection.Permission != e.Permission || selectorExpired(r, now) || !p.sameSelectorSubject(r, s, revision) {
+			if r.Permit || r.Selection.Permission != e.Permission || selectorExpired(r, now) || !p.selectorRuleReaches(r, s, revision) {
 				continue
 			}
 			if remoteSubject(s) {
@@ -455,6 +595,10 @@ func (p *DecisionPolicy) typedBlockForLegacy(f decisionFile, revision string, s 
 			}
 			equal, ok := p.Definitions.sameTarget(e.Permission, r.Selection.Selector.Target, target)
 			if !ok {
+				if held {
+					evaluated = false
+					continue
+				}
 				return false, false
 			}
 			if equal {
@@ -462,13 +606,13 @@ func (p *DecisionPolicy) typedBlockForLegacy(f decisionFile, revision string, s 
 			}
 		}
 	}
-	return false, true
+	return false, evaluated
 }
 
 func (p *DecisionPolicy) remoteSelectorBlock(f decisionFile, revision string, s wire.Subject, k wire.PermissionKey, target []byte, now time.Time) bool {
 	for _, r := range f.SelectorRules {
 		if !r.Permit && r.Selection.Permission == k && r.Selection.Selector.Kind == wire.ResourceSelectorKindOne &&
-			!selectorExpired(r, now) && p.sameSelectorSubject(r, s, revision) && bytes.Equal(r.Selection.Selector.Target, target) {
+			!selectorExpired(r, now) && p.selectorRuleReaches(r, s, revision) && bytes.Equal(r.Selection.Selector.Target, target) {
 			return true
 		}
 	}
@@ -479,6 +623,18 @@ func (p *DecisionPolicy) remoteSelectorBlock(f decisionFile, revision string, s 
 // live equivalent blocks. A missing concrete effect conservatively checks the
 // whole old collection. Receivers admit/validate actual membership before calling.
 func (p *DecisionPolicy) CheckLegacyOperationContext(ctx context.Context, subject wire.Subject, req wire.LegacyOperationRequest) wire.Decision {
+	finish := p.lifetime.beginRead()
+	if finish == nil {
+		return wire.Decision{Outcome: wire.DecisionOutcomeUnavailable}
+	}
+	defer finish()
+	return p.checkLegacyOperationAdmitted(ctx, subject, req)
+}
+
+func (p *DecisionPolicy) checkLegacyOperationAdmitted(ctx context.Context, subject wire.Subject, req wire.LegacyOperationRequest) wire.Decision {
+	if p.deferredNativeDecision(ctx, subject) != nil {
+		return wire.Decision{Outcome: wire.DecisionOutcomeUnavailable}
+	}
 	s, e := NormalizeDecisionSubject(subject)
 	if e != nil || !p.legacyOperationValid(req, remoteSubject(s)) {
 		return wire.Decision{Outcome: wire.DecisionOutcomeInvalid}
@@ -487,11 +643,14 @@ func (p *DecisionPolicy) CheckLegacyOperationContext(ctx context.Context, subjec
 	if p.preparationStopsRead(ctx, preparationErr) {
 		return wire.Decision{Outcome: wire.DecisionOutcomeUnavailable}
 	}
-	f, revision, e := p.readDecisionContext(ctx)
+	ctx = p.withRuleSubject(ctx, s, req.LegacyAction, req.LegacyResource)
+	f, revision, e := p.readDecisionAdmitted(ctx)
 	if e != nil {
 		return wire.Decision{Outcome: wire.DecisionOutcomeUnavailable}
 	}
-	return p.afterMetaPreparation(p.legacyOperationExplained(ctx, f, revision, s, req, p.now()), preparationErr).decision()
+	out := p.afterMetaPreparation(p.legacyOperationExplained(ctx, f, revision, s, req, p.now()), preparationErr)
+	p.logHostBindingMismatch(ctx, s, req, out)
+	return p.decideBoxOwn(ctx, s, req, out.decision())
 }
 func (p *DecisionPolicy) legacyOperationDecision(ctx context.Context, f decisionFile, revision string, s wire.Subject, req wire.LegacyOperationRequest, now time.Time) wire.Decision {
 	return p.legacyOperationExplained(ctx, f, revision, s, req, now).decision()
@@ -502,6 +661,7 @@ func (p *DecisionPolicy) legacyOperationDecision(ctx context.Context, f decision
 // same evaluation.
 type legacyExplanation struct {
 	wire.DecisionExplanation
+	hostBindingMismatch bool
 }
 
 func decisionSource(s wire.DecisionSource) *wire.DecisionSource { return &s }
@@ -511,29 +671,87 @@ func (e legacyExplanation) decision() wire.Decision {
 }
 
 func (p *DecisionPolicy) legacyOperationExplained(ctx context.Context, f decisionFile, revision string, s wire.Subject, req wire.LegacyOperationRequest, now time.Time) legacyExplanation {
-	out := legacyExplanation{wire.DecisionExplanation{Outcome: wire.DecisionOutcomeNotGranted, PolicyRevision: revision, Source: decisionSource(wire.DecisionSourceNone)}}
+	binding := p.observePublisherHold(ruleSubjectOf(ctx, s))
+	if binding.preparationNeeded {
+		return legacyExplanation{DecisionExplanation: wire.DecisionExplanation{Outcome: wire.DecisionOutcomeUnavailable}}
+	}
+	rule := p.legacyOperationExplainedFor(ctx, f, revision, s, binding.rule, req, now, binding.held)
+	if !binding.held {
+		return rule
+	}
+	if binding.rule == binding.caller {
+		switch rule.Outcome {
+		case wire.DecisionOutcomeDenied, wire.DecisionOutcomeUnknownAction:
+			return rule
+		default:
+			return legacyExplanation{DecisionExplanation: wire.DecisionExplanation{Outcome: wire.DecisionOutcomeUnavailable}}
+		}
+	}
+	path := p.legacyOperationExplainedFor(ctx, f, revision, s, binding.caller, req, now, true)
+	switch outcome := heldPublisherOutcome(path.Outcome, rule.Outcome); {
+	case outcome == wire.DecisionOutcomeUnavailable || binding.moveStopped && outcome != wire.DecisionOutcomeDenied && outcome != wire.DecisionOutcomeUnknownAction:
+		return legacyExplanation{DecisionExplanation: wire.DecisionExplanation{Outcome: wire.DecisionOutcomeUnavailable}}
+	case outcome == path.Outcome:
+		if outcome == wire.DecisionOutcomeNotGranted {
+			path.hostBindingMismatch = path.hostBindingMismatch || rule.hostBindingMismatch
+		}
+		return path
+	default:
+		return rule
+	}
+}
+
+func heldPublisherOutcome(path, publisher wire.DecisionOutcome) wire.DecisionOutcome {
+	switch {
+	case path == wire.DecisionOutcomeDenied || publisher == wire.DecisionOutcomeDenied:
+		return wire.DecisionOutcomeDenied
+	case path == publisher && path != wire.DecisionOutcomePermitted:
+		return path
+	default:
+		return wire.DecisionOutcomeUnavailable
+	}
+}
+
+func (p *DecisionPolicy) legacyOperationExplainedFor(ctx context.Context, f decisionFile, revision string, s, rule wire.Subject, req wire.LegacyOperationRequest, now time.Time, held bool) legacyExplanation {
+	out := legacyExplanation{DecisionExplanation: wire.DecisionExplanation{Outcome: wire.DecisionOutcomeNotGranted, PolicyRevision: revision, Source: decisionSource(wire.DecisionSourceNone)}}
 	if !slices.Contains(p.catalogue(f), req.LegacyAction) {
 		out.Outcome = wire.DecisionOutcomeUnknownAction
 		return out
 	}
-	if blocked, ok := p.typedBlockForLegacy(f, revision, s, req, now); !ok {
-		// RIGHTS-R26: a refusal carries no revision, source or name
-		// (RIGHTS-E2, RIGHTS-O14).
-		return legacyExplanation{wire.DecisionExplanation{Outcome: wire.DecisionOutcomeUnavailable}}
-	} else if blocked {
-		out.Outcome, out.Source = wire.DecisionOutcomeDenied, decisionSource(wire.DecisionSourceTypedBlock)
-		return out
+	// A box's own blocks and rule decide first; with none, its app-level
+	// subject's do (RIGHTS-B1). A box receives no account default below.
+	ruled := []wire.Subject{rule}
+	if app, isBox := boxAppOf(s); isBox {
+		ruled = append(ruled, app)
 	}
-	if r, ok := decidingRule(f.Rules, s, req.LegacyAction, req.LegacyResource, now, p.decisionKeys(revision, s.Program)); ok && !expired(r, now) {
-		out.Outcome, out.Source = wire.DecisionOutcomeDenied, decisionSource(wire.DecisionSourceOwnRule)
-		if r.Permit {
-			out.Outcome = wire.DecisionOutcomePermitted
+	for _, subject := range ruled {
+		blocked, evaluated := p.typedBlockForLegacy(f, revision, subject, req, now, held)
+		if blocked {
+			out.Outcome, out.Source = wire.DecisionOutcomeDenied, decisionSource(wire.DecisionSourceTypedBlock)
+			return out
 		}
-		if r.Permit {
-			if outcome, refused := p.metaHolderDecision(s, req.LegacyAction, req.LegacyResource); refused {
-				return legacyExplanation{wire.DecisionExplanation{Outcome: outcome}}
+		r, found, bindingKnown, mismatch := p.decidingHostRule(ctx, f, subject, req.LegacyAction, req.LegacyResource, now, p.decisionKeys(revision, subject.Program))
+		live := found && !expired(r, now)
+		if !bindingKnown || !evaluated && (!held || !live || r.Permit) {
+			// RIGHTS-R26: a refusal carries no revision, source or name
+			// (RIGHTS-E2, RIGHTS-O14).
+			return legacyExplanation{DecisionExplanation: wire.DecisionExplanation{Outcome: wire.DecisionOutcomeUnavailable}}
+		}
+		if live {
+			out.Outcome, out.Source = wire.DecisionOutcomeDenied, decisionSource(wire.DecisionSourceOwnRule)
+			if r.Permit {
+				out.Outcome = wire.DecisionOutcomePermitted
 			}
+			if r.Permit {
+				if outcome, refused := p.metaHolderDecision(s, req.LegacyAction, req.LegacyResource); refused {
+					return legacyExplanation{DecisionExplanation: wire.DecisionExplanation{Outcome: outcome}}
+				}
+			}
+			return out
 		}
+		out.hostBindingMismatch = out.hostBindingMismatch || mismatch
+	}
+	if out.hostBindingMismatch {
 		return out
 	}
 	// No live rule of the program's own: an account-wide default may permit
@@ -545,12 +763,17 @@ func (p *DecisionPolicy) legacyOperationExplained(ctx context.Context, f decisio
 		out.Source, out.DefaultName = decisionSource(wire.DecisionSourceDefaultExcluded), name
 	}
 	if outcome, refused := p.metaHolderDecision(s, req.LegacyAction, req.LegacyResource); refused {
-		return legacyExplanation{wire.DecisionExplanation{Outcome: outcome}}
+		return legacyExplanation{DecisionExplanation: wire.DecisionExplanation{Outcome: outcome}}
 	}
 	return out
 }
 func (p *DecisionPolicy) SelectorSnapshotContext(ctx context.Context) (string, []wire.SelectorRuleRecord, error) {
-	f, revision, e := p.readDecisionContext(ctx)
+	finish := p.lifetime.beginRead()
+	if finish == nil {
+		return "", nil, errDecisionPolicyClosing
+	}
+	defer finish()
+	f, revision, e := p.readDecisionAdmitted(ctx)
 	if e != nil {
 		return "", nil, e
 	}
@@ -561,11 +784,16 @@ func (p *DecisionPolicy) SelectorSnapshotContext(ctx context.Context) (string, [
 	return revision, out, nil
 }
 func (p *DecisionPolicy) ReadSelectorRuleContext(ctx context.Context, subject wire.Subject, selection wire.PermissionSelection) wire.SelectorRuleRead {
+	finish := p.lifetime.beginRead()
+	if finish == nil {
+		return wire.SelectorRuleRead{Outcome: wire.RuleReadOutcomeUnavailable}
+	}
+	defer finish()
 	s, e := NormalizeDecisionSubject(subject)
 	if e != nil || p.Definitions == nil || !p.Definitions.ValidStoredSelection(selection) {
 		return wire.SelectorRuleRead{Outcome: wire.RuleReadOutcomeInvalid}
 	}
-	f, revision, e := p.readDecisionContext(ctx)
+	f, revision, e := p.readDecisionAdmitted(ctx)
 	if e != nil {
 		return wire.SelectorRuleRead{Outcome: wire.RuleReadOutcomeUnavailable}
 	}

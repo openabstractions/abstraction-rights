@@ -62,7 +62,10 @@ func (r *selectorReceiver) CheckBatch(request wire.CheckBatchRequest) (wire.Batc
 	// A direct app supplies requested owner documents, never captured evidence.
 	resources := make([]wire.ConcreteResource, len(request.Resources))
 	for i, target := range request.Resources {
-		selection, err := r.host.policy.Definitions.PrepareSelection(wire.PermissionSelection{Permission: target.Permission, Selector: wire.ResourceSelector{Kind: wire.ResourceSelectorKindOne, Target: target.Target}})
+		selection, err := r.host.policy.Definitions.PrepareSelectionFor(subject, wire.PermissionSelection{Permission: target.Permission, Selector: wire.ResourceSelector{Kind: wire.ResourceSelectorKindOne, Target: target.Target}})
+		if errors.Is(err, rights.ErrBoxedFileTarget) {
+			return batchRefusal(wire.BatchCheckOutcomeForbidden), nil
+		}
 		if err != nil {
 			if errors.Is(err, rights.ErrPermissionUnavailable) {
 				return batchRefusal(wire.BatchCheckOutcomeUnavailable), nil

@@ -10,10 +10,12 @@ import (
 	rights "github.com/openabstractions/abstraction-rights/go"
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -48,7 +50,7 @@ func liveOperator(t *testing.T, p *rights.DecisionPolicy, authorize AuthorizeOpe
 			t.Error("operator failed to drain")
 		}
 	})
-	return h, client.New(endpoint), client.NewOperator(endpoint), endpoint
+	return h, client.NewWithTransport(listen.FrameClient{Endpoint: endpoint}), client.NewOperatorWithTransport(listen.FrameClient{Endpoint: endpoint}), endpoint
 }
 
 func TestOperatorQuietMetaHolderRefusalAndAuthority(t *testing.T) {
@@ -127,7 +129,7 @@ func TestOperatorGrantRevokeScopeHistoryAndRestart(t *testing.T) {
 		if outage.Load() {
 			return errors.New("policy unavailable")
 		}
-		got, err := client.SubjectFromPeer(peer)
+		got, err := enforce.SubjectFromPeer(peer)
 		if err != nil {
 			return err
 		}
@@ -235,7 +237,7 @@ func TestOperatorCallerProcess(t *testing.T) {
 	if endpoint == "" {
 		return
 	}
-	op := client.NewOperator(endpoint)
+	op := client.NewOperatorWithTransport(listen.FrameClient{Endpoint: endpoint})
 	if after := os.Getenv("OA_RIGHTS_OBSERVE_AFTER"); after != "" {
 		page, err := op.ObservePolicyContext(context.Background(), after, 0)
 		if err != nil || page.Outcome.String() != os.Getenv("OA_RIGHTS_WANT") || page.Revision != "" {
@@ -502,4 +504,47 @@ func TestOperatorPolicyCatalogueAndLargeRulesStayBounded(t *testing.T) {
 		cursor = page.Next
 	}
 	t.Fatal("bounded traversal did not finish")
+}
+
+func TestOperatorPolicyPageKeepsItsLegacyCatalogueWhenSeedGrows(t *testing.T) {
+	const oldSeed = "example/seed"
+	const newSeed = "example/new-seed"
+	path := filepath.Join(t.TempDir(), "policy.json")
+	before, err := rights.LoadDecisionPolicy(path, []string{oldSeed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actions := make([]string, rights.MaxDecisionActions-1)
+	for i := range actions {
+		actions[i] = fmt.Sprintf("example/app%02d", i)
+	}
+	if err := before.RegisterActions(actions); err != nil {
+		t.Fatal(err)
+	}
+	subject := nativeSubject(t)
+	hidden := actions[len(actions)-1]
+	if err := before.Set(subject, hidden, "account", false); err != nil {
+		t.Fatal(err)
+	}
+
+	upgraded, err := rights.LoadDecisionPolicy(path, []string{oldSeed, newSeed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := upgraded.Set(subject, newSeed, "account", true); err != nil {
+		t.Fatal(err)
+	}
+	_, current, operator, _ := liveOperator(t, upgraded, func(context.Context, *identity.Peer) error { return nil })
+	page, err := operator.ListPolicyContext(t.Context(), "", 64)
+	if err != nil || page.Outcome != wire.PolicyPageOutcomePage || !page.Complete || len(page.Catalog) != 64 ||
+		!slices.Contains(page.Catalog, oldSeed) || !slices.Contains(page.Catalog, newSeed) || slices.Contains(page.Catalog, hidden) {
+		t.Fatalf("legacy client could not read the bounded catalogue: %+v (%v)", page, err)
+	}
+	if len(page.Rules) != 1 || page.Rules[0].Action != newSeed || !page.Rules[0].Permit {
+		t.Fatalf("legacy rules did not match their page catalogue: %+v", page.Rules)
+	}
+	got, err := current.DecideContext(t.Context(), hidden, "account")
+	if err != nil || got.Outcome != wire.DecisionOutcomeDenied {
+		t.Fatalf("the omitted Block no longer decides: %+v (%v)", got, err)
+	}
 }

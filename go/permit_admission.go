@@ -49,6 +49,11 @@ func (p *DecisionPolicy) prepareLegacyPermit(ctx context.Context, subject wire.S
 // native provider. The provider freezes target admission before calling it and
 // retains that reservation until its own lifecycle publication finishes.
 func (p *DecisionPolicy) InvalidateProviderPermitsContext(ctx context.Context, resource string) error {
+	work, admissionErr := p.beginDecisionEdit(ctx)
+	if admissionErr != nil {
+		return admissionErr
+	}
+	defer work.finish()
 	if p.permitAdmission == nil || !ValidDecisionQuery(p.permitAdmissionAction, resource) {
 		return errors.New("rights: provider invalidation unavailable")
 	}
@@ -56,7 +61,7 @@ func (p *DecisionPolicy) InvalidateProviderPermitsContext(ctx context.Context, r
 		return err
 	}
 	noWrite := errors.New("rights: no provider permits to invalidate")
-	err := p.changeContext(ctx, func(data []byte) ([]byte, error) {
+	err := work.save(ctx, func(data []byte) ([]byte, error) {
 		f, err := p.decodeDecision(data)
 		if err != nil {
 			return nil, err

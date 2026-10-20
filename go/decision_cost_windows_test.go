@@ -130,6 +130,11 @@ func (w decisionWork) check(t *testing.T, caller string) {
 			callerOpens += n
 			continue
 		}
+		// The program key walks each folder above the caller with links
+		// refused; those opens are part of the one caller read.
+		if strings.HasPrefix(strings.ToLower(canonical), strings.ToLower(strings.TrimSuffix(path, `\`)+`\`)) {
+			continue
+		}
 		if caller != canonical && path == filepath.Clean(caller) {
 			normalizationLookups += n
 			continue

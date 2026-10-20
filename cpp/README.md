@@ -15,15 +15,18 @@ validates this relationship before returning.
 accepting `ipc::Deadline` retains a caller budget, and `with_cancellation(token)`
 retains shared cancellation.
 
-`TrustedEnforcerClient(Client)` exposes `decide_for(subject, action, resource)`
-for receiver-designated enforcement points. The receiver must authorize the
+The generated `api::AuthorizationClient::decide_for(subject, action, resource)`
+serves receiver-designated enforcement points. The receiver must authorize the
 immediate peer for every relayed action/resource. Construction and serialized
 [Subject](https://openabstractions.github.io/reference.html#concept-rights.subject) fields convey no authority. The enforcer must supply its actual bound
 subject. Ordinary applications use Decide. Resource services make their own
 policy queries; callers cannot submit a decision as proof of permission.
 
-For resolution use optional `abstraction_facade_rights`, target
-`abstraction::facade_rights`, header `abstraction/facade/rights.hpp`.
-resolve_trusted_rights_enforcer makes the trusted relay role explicit. This profile
+For resolution use `abstraction::facade_client` (or the optional
+`abstraction_facade_rights` package, target `abstraction::facade_rights`) and
+header `abstraction/facade/client.hpp`, whose generated
+`resolve_rights_authorization` returns `Client`. A trusted relay resolves the
+generated `api::AuthorizationService` with `resolve_service` and calls its
+`decide_for`. This profile
 provides point-in-time decisions; live awake leases and administrative grants
 remain separate native integrations. No published release version is claimed.

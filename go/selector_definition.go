@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	identity "github.com/openabstractions/abstraction-identity"
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -32,7 +33,15 @@ type ResourceProfile struct {
 	Describe func([]byte) (string, error)
 	// AllowAll is immutable grammar, independent of current receiver availability.
 	AllowAll bool
+	// ReadsLocalFiles marks a Prepare that opens the file a requested target names,
+	// as an application-log target's does. A box never names one: OA would
+	// read a file outside its grants (box admission ruling of 2026-11-23, §3).
+	ReadsLocalFiles bool
 }
+
+// ErrBoxedFileTarget refuses a box a requested target whose preparation reads
+// the file it names (ResourceProfile.ReadsLocalFiles).
+var ErrBoxedFileTarget = errors.New("rights: a box may not name a file as a target")
 
 var ErrPermissionUnavailable = errors.New("rights: receiving permission unavailable")
 
@@ -287,6 +296,16 @@ func (c *DefinitionCatalog) ValidStoredSelection(s wire.PermissionSelection) boo
 	return s.Selector.Kind == wire.ResourceSelectorKindOne && len(s.Selector.Target) > 0 && len(s.Selector.Target) <= MaxTargetBytes && c.selectors.profiles[s.Permission.ResourceProfile].Validate(s.Selector.Target)
 }
 func (c *DefinitionCatalog) PrepareSelection(s wire.PermissionSelection) (wire.PermissionSelection, error) {
+	return c.prepareSelection(s, false)
+}
+
+// PrepareSelectionFor is PrepareSelection for the requesting subject: a box
+// is refused a target whose preparation reads a file (ErrBoxedFileTarget).
+func (c *DefinitionCatalog) PrepareSelectionFor(subject wire.Subject, s wire.PermissionSelection) (wire.PermissionSelection, error) {
+	return c.prepareSelection(s, identity.ValidOneBoxSubject(subject.Program))
+}
+
+func (c *DefinitionCatalog) prepareSelection(s wire.PermissionSelection, boxed bool) (wire.PermissionSelection, error) {
 	d, ok := c.SelectorDefinition(s.Permission)
 	if !ok {
 		return wire.PermissionSelection{}, errors.New("rights: unsupported selection")
@@ -299,7 +318,11 @@ func (c *DefinitionCatalog) PrepareSelection(s wire.PermissionSelection) (wire.P
 		if len(s.Selector.Target) == 0 || len(s.Selector.Target) > MaxTargetBytes {
 			return wire.PermissionSelection{}, errors.New("rights: invalid target bound")
 		}
-		target, e := c.selectors.profiles[s.Permission.ResourceProfile].Prepare(s.Selector.Target)
+		profile := c.selectors.profiles[s.Permission.ResourceProfile]
+		if boxed && profile.ReadsLocalFiles {
+			return wire.PermissionSelection{}, ErrBoxedFileTarget
+		}
+		target, e := profile.Prepare(s.Selector.Target)
 		if e != nil {
 			return wire.PermissionSelection{}, e
 		}
@@ -342,6 +365,10 @@ func (c *DefinitionCatalog) matchTarget(k wire.PermissionKey, a, b []byte) bool 
 	return ok && equal
 }
 func (c *DefinitionCatalog) PrepareBundle(ref string, s wire.ResourceSelector) (wire.BundleExpansion, error) {
+	return c.prepareBundle(ref, s, false)
+}
+
+func (c *DefinitionCatalog) prepareBundle(ref string, s wire.ResourceSelector, boxed bool) (wire.BundleExpansion, error) {
 	if c == nil || c.selectors == nil {
 		return wire.BundleExpansion{}, errors.New("rights: selector catalogue unavailable")
 	}
@@ -351,7 +378,7 @@ func (c *DefinitionCatalog) PrepareBundle(ref string, s wire.ResourceSelector) (
 	}
 	x := wire.BundleExpansion{BundleRef: ref, DefinitionDigest: b.DefinitionDigest, Selector: s, Selections: make([]wire.PermissionSelection, 0, len(b.Members))}
 	for _, k := range b.Members {
-		v, e := c.PrepareSelection(wire.PermissionSelection{Permission: k, Selector: s})
+		v, e := c.prepareSelection(wire.PermissionSelection{Permission: k, Selector: s}, boxed)
 		if e != nil {
 			return wire.BundleExpansion{}, e
 		}
@@ -383,11 +410,12 @@ func (c *DefinitionCatalog) PreparePermissionEffect(subject wire.Subject, select
 		return wire.PermissionEffect{}, e
 	}
 	out := wire.PermissionEffect{Subject: s, Selections: []wire.PermissionSelection{}}
+	boxed := identity.ValidOneBoxSubject(s.Program)
 	if bundleRef != "" {
 		if len(selections) != 0 || selector == nil {
 			return out, errors.New("rights: conflicting effect forms")
 		}
-		x, e := c.PrepareBundle(bundleRef, *selector)
+		x, e := c.prepareBundle(bundleRef, *selector, boxed)
 		if e != nil {
 			return out, e
 		}
@@ -398,7 +426,7 @@ func (c *DefinitionCatalog) PreparePermissionEffect(subject wire.Subject, select
 			return out, errors.New("rights: effect bound")
 		}
 		for _, v := range selections {
-			v, e = c.PrepareSelection(v)
+			v, e = c.prepareSelection(v, boxed)
 			if e != nil {
 				return out, e
 			}

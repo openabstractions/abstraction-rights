@@ -5,7 +5,7 @@ import (
 
 	identity "github.com/openabstractions/abstraction-identity"
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 // A decision's context carries the peer the receiving service bound for it,
@@ -49,7 +49,7 @@ func ElevatedCaller(ctx context.Context, s wire.Subject, elevated func(*identity
 	if !elevated(peer) {
 		return false
 	}
-	bound, err := client.SubjectFromPeer(peer)
+	bound, err := enforce.SubjectFromPeer(peer)
 	if err != nil {
 		return false
 	}
@@ -61,10 +61,32 @@ func ElevatedCaller(ctx context.Context, s wire.Subject, elevated func(*identity
 // ElevatedCallersDefault is the elevated-callers default (RIGHTS-R27): one
 // switch, on after a fresh install, that permits every registered action on
 // every resource for an elevated local native peer of the runtime's own
-// account, script hosts included. elevated classifies the bound peer; nil is
-// identity's own attribute. It writes no rule; a person's own rule or Block
-// for the program still decides first.
+// account, script hosts included, except model use by a script host
+// (architect ruling 40 addendum, 2026-11-24): an elevated python.exe or
+// curl.exe completing on a model server gets ruling 40's person-only
+// question like any other script host. elevated classifies the bound peer;
+// nil is identity's own attribute. It writes no rule; a person's own rule or
+// Block for the program still decides first.
 func ElevatedCallersDefault(elevated func(*identity.Peer) bool) AccountDefault {
-	return AccountDefault{Name: DefaultElevatedCallers, EveryAction: true, EveryResource: true, AllPrograms: true,
+	return AccountDefault{Name: DefaultElevatedCallers, EveryAction: true, EveryResource: true, AllPrograms: true, scriptHostModelUse: true,
 		Covers: func(ctx context.Context, s wire.Subject, _ string) bool { return ElevatedCaller(ctx, s, elevated) }}
+}
+
+// modelUseAction is abstraction.inference/complete, the permission to use a
+// model server, spelled as its owner spells it.
+const modelUseAction = "abstraction.inference/complete"
+
+// scriptHostCaller reports whether s names a script host on identity's
+// reviewed list: by the configured program exclusion, or by s's program read
+// with the code evidence of the peer the receiving service bound for it. A
+// peer with no code verdict adds no evidence.
+func (p *DecisionPolicy) scriptHostCaller(ctx context.Context, s wire.Subject) bool {
+	if p.defaultExcluded != nil && p.defaultExcluded(s) {
+		return true
+	}
+	var code identity.Code
+	if peer := BoundPeer(ctx); peer != nil {
+		code, _ = peer.Code.Get()
+	}
+	return identity.ScriptHostProgram(s.Program, code)
 }

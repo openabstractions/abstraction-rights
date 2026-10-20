@@ -8,9 +8,11 @@ import (
 	"testing"
 
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/listen"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 // RIGHTS-R26 with RIGHTS-R19, RIGHTS-E2 and RIGHTS-O14: a Block whose target
@@ -36,11 +38,11 @@ func TestSelectorUnevaluableBlockRefusesThroughClient(t *testing.T) {
 	}}}
 	subject := nativeSubject(t)
 	enforcer := func(_ context.Context, peer *identity.Peer, action, _ string) bool {
-		actual, err := client.SubjectFromPeer(peer)
+		actual, err := enforce.SubjectFromPeer(peer)
 		return err == nil && actual == subject && action == nativeAction
 	}
 	_, endpoint, s := selectorNativeFixtureWith(t, equal, links, enforcer)
-	reader, operator, explainer := client.New(endpoint), client.NewSelectorOperator(endpoint), client.NewOperator(endpoint)
+	reader, operator, explainer := wire.NewSelectorAuthorizationClient(listen.FrameClient{Endpoint: endpoint}), client.NewSelectorOperatorWithTransport(listen.FrameClient{Endpoint: endpoint}), client.NewOperatorWithTransport(listen.FrameClient{Endpoint: endpoint})
 	ctx := context.Background()
 
 	rules, err := operator.ListSelectorRulesContext(ctx, "", 64)
@@ -59,23 +61,23 @@ func TestSelectorUnevaluableBlockRefusesThroughClient(t *testing.T) {
 	legacy := wire.LegacyOperationRequest{LegacyAction: nativeAction, LegacyResource: "name:beta"}
 
 	// The same journey evaluates while the comparison works.
-	if v, err := reader.CheckBatchForContext(ctx, s, request); err != nil || v.Outcome != wire.BatchCheckOutcomeChecked || v.Outcomes[0] != wire.DecisionOutcomePermitted {
+	if v, err := reader.WithContext(ctx).CheckBatchFor(s, request); err != nil || v.Outcome != wire.BatchCheckOutcomeChecked || v.Outcomes[0] != wire.DecisionOutcomePermitted {
 		t.Fatal("evaluable batch", v, err)
 	}
-	if d, err := reader.CheckLegacyOperationForContext(ctx, s, legacy); err != nil || d.PolicyRevision == "" {
+	if d, err := reader.WithContext(ctx).CheckLegacyOperationFor(s, legacy); err != nil || d.PolicyRevision == "" {
 		t.Fatal("evaluable legacy decision", d, err)
 	}
 
 	broken.Store(true)
-	v, err := reader.CheckBatchForContext(ctx, s, request)
+	v, err := reader.WithContext(ctx).CheckBatchFor(s, request)
 	if err != nil || v.Outcome != wire.BatchCheckOutcomeUnavailable || v.Revision != "" || len(v.Outcomes) != 0 || v.CollectionOutcome != nil {
 		t.Errorf("batch: %+v %v", v, err)
 	}
-	d, err := reader.CheckLegacyOperationForContext(ctx, s, legacy)
+	d, err := reader.WithContext(ctx).CheckLegacyOperationFor(s, legacy)
 	if err != nil || d.Outcome != wire.DecisionOutcomeUnavailable || d.PolicyRevision != "" {
 		t.Errorf("legacy operation: %+v %v", d, err)
 	}
-	d, err = reader.DecideForContext(ctx, s, nativeAction, "name:beta")
+	d, err = client.NewWithTransport(listen.FrameClient{Endpoint: endpoint}).DecideForContext(ctx, s, nativeAction, "name:beta")
 	if err != nil || d.Outcome != wire.DecisionOutcomeUnavailable || d.PolicyRevision != "" {
 		t.Errorf("legacy decision: %+v %v", d, err)
 	}

@@ -76,6 +76,9 @@ type AccountDefault struct {
 	AllPrograms   bool                                             `json:",omitempty"`
 	Off           bool                                             `json:",omitempty"`
 	Covers        func(context.Context, wire.Subject, string) bool `json:"-"`
+	// scriptHostModelUse withholds the default from model use by a script
+	// host (ElevatedCallersDefault, ruling 40 addendum).
+	scriptHostModelUse bool
 }
 
 // defaultSwitch is one turned switch in the decision file. A configured
@@ -172,19 +175,21 @@ const (
 // default exempt from the exclusion (AllPrograms) permits. ctx is the
 // decision's; each default's class reads it.
 func (p *DecisionPolicy) defaultFor(ctx context.Context, f decisionFile, s wire.Subject, action, resource string) (string, defaultVerdict) {
-	return p.firstDefault(ctx, f, s, resource, func(d AccountDefault) bool {
+	return p.firstDefault(ctx, f, s, action, resource, func(d AccountDefault) bool {
 		return d.EveryAction || d.Action == action && (d.EveryResource || d.Resource == resource)
 	})
 }
 
-// everyActionDefault is defaultFor for a typed target, which only a default
-// over every action covers. Its class reads no resource.
-func (p *DecisionPolicy) everyActionDefault(ctx context.Context, f decisionFile, s wire.Subject) (string, defaultVerdict) {
-	return p.firstDefault(ctx, f, s, "", func(d AccountDefault) bool { return d.EveryAction })
+// everyActionDefault is defaultFor for a typed target of action, which only a
+// default over every action covers. Its class reads no resource.
+func (p *DecisionPolicy) everyActionDefault(ctx context.Context, f decisionFile, s wire.Subject, action string) (string, defaultVerdict) {
+	return p.firstDefault(ctx, f, s, action, "", func(d AccountDefault) bool { return d.EveryAction })
 }
 
-func (p *DecisionPolicy) firstDefault(ctx context.Context, f decisionFile, s wire.Subject, resource string, applies func(AccountDefault) bool) (string, defaultVerdict) {
-	if remoteSubject(s) {
+func (p *DecisionPolicy) firstDefault(ctx context.Context, f decisionFile, s wire.Subject, action, resource string, applies func(AccountDefault) bool) (string, defaultVerdict) {
+	// A box receives what its rules and its app's rules name, never an
+	// account default (RIGHTS-B1).
+	if remoteSubject(s) || boxSubject(s) {
 		return "", defaultNone
 	}
 	if p.defaultAccount == "" || s.Account != p.defaultAccount {
@@ -195,6 +200,9 @@ func (p *DecisionPolicy) firstDefault(ctx context.Context, f decisionFile, s wir
 	checked := false
 	for _, d := range p.defaults {
 		if !applies(d) || !switchOn(f, d) || d.Covers != nil && !d.Covers(ctx, s, resource) {
+			continue
+		}
+		if d.scriptHostModelUse && action == modelUseAction && p.scriptHostCaller(ctx, s) {
 			continue
 		}
 		if d.AllPrograms {
@@ -235,7 +243,12 @@ func (p *DecisionPolicy) publicDefault(f decisionFile, d AccountDefault) wire.Ac
 // DefaultsSnapshot returns every configured default with its switch, sorted by
 // name, and the revision they were read at. Callers authorize first.
 func (p *DecisionPolicy) DefaultsSnapshot(ctx context.Context) (string, []wire.AccountDefault, error) {
-	f, revision, err := p.readDecisionContext(ctx)
+	finish := p.lifetime.beginRead()
+	if finish == nil {
+		return "", nil, errDecisionPolicyClosing
+	}
+	defer finish()
+	f, revision, err := p.readDecisionAdmitted(ctx)
 	if err != nil {
 		return "", nil, err
 	}
@@ -252,6 +265,11 @@ func (p *DecisionPolicy) DefaultsSnapshot(ctx context.Context) (string, []wire.A
 // An unconfigured name is invalid; a switch already in the requested state is
 // a no-op that keeps the revision.
 func (p *DecisionPolicy) SetDefault(expected, name string, on bool, by wire.Subject, authorize func() error) (wire.DefaultEdit, error) {
+	work := p.lifetime.beginWork()
+	if work == nil {
+		return wire.DefaultEdit{Outcome: wire.PolicyEditOutcomeUnavailable}, errDecisionPolicyClosing
+	}
+	defer work.finish()
 	by, err := normalizeActor(by)
 	index := slices.IndexFunc(p.defaults, func(d AccountDefault) bool { return d.Name == name })
 	if err != nil || index < 0 || !boundedDecisionString(expected, 128) {
@@ -272,7 +290,7 @@ func (p *DecisionPolicy) SetDefault(expected, name string, on bool, by wire.Subj
 		current := p.publicDefault(f, configured)
 		result.Current = &current
 	}
-	err = p.change(func(data []byte) ([]byte, error) {
+	err = p.changeAdmitted(context.Background(), func(data []byte) ([]byte, error) {
 		result = wire.DefaultEdit{}
 		if err := authorize(); err != nil {
 			return nil, err
@@ -309,25 +327,29 @@ func (p *DecisionPolicy) SetDefault(expected, name string, on bool, by wire.Subj
 
 // everyActionTyped lets a default over every action permit the typed targets
 // of one snapshot that no rule decided (RIGHTS-R27). Its defaults are read at
-// most once, on the first not_granted outcome.
+// most once per action, on the first not_granted outcome of that action.
 type everyActionTyped struct {
 	p       *DecisionPolicy
 	ctx     context.Context
 	f       decisionFile
 	s       wire.Subject
-	read    bool
-	permits bool
+	permits map[string]bool
 }
 
-func (e *everyActionTyped) apply(outcome wire.DecisionOutcome) wire.DecisionOutcome {
+func (e *everyActionTyped) apply(action string, outcome wire.DecisionOutcome) wire.DecisionOutcome {
 	if outcome != wire.DecisionOutcomeNotGranted {
 		return outcome
 	}
-	if !e.read {
-		_, verdict := e.p.everyActionDefault(e.ctx, e.f, e.s)
-		e.read, e.permits = true, verdict == defaultPermits
+	permits, read := e.permits[action]
+	if !read {
+		_, verdict := e.p.everyActionDefault(e.ctx, e.f, e.s, action)
+		permits = verdict == defaultPermits
+		if e.permits == nil {
+			e.permits = map[string]bool{}
+		}
+		e.permits[action] = permits
 	}
-	if e.permits {
+	if permits {
 		return wire.DecisionOutcomePermitted
 	}
 	return outcome

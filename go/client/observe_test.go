@@ -79,7 +79,7 @@ func TestObservePolicyPagesValidateRefuseAndResume(t *testing.T) {
 		}
 		done <- nil
 	}()
-	seq := NewOperator(endpoint).ObservePolicyPagesContext(context.Background(), "", 0)
+	seq := NewOperatorWithTransport(listen.FrameClient{Endpoint: endpoint}).ObservePolicyPagesContext(context.Background(), "", 0)
 	n := 0
 	seq(func(page PolicyObservation, e error) bool {
 		n++

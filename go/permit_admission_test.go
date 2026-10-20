@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
@@ -69,12 +72,19 @@ func TestPermitAdmissionInvalidatesTypedLegacyProfile(t *testing.T) {
 		return json.Unmarshal(raw, &value) == nil && boundedDecisionString(value, 1024)
 	}
 	definition := wire.PermissionDefinition{Action: selectorUse, OwnerContract: "example.service/user@2", Operations: []string{"example.service/user@2#Use"}, ResourceProfile: LegacyExactResourceProfile, ResourceType: "string", EnforcedBy: []string{"example.service/user@2"}, Disclosure: "Use target", Lifecycle: "Target registration", FirstUse: wire.PermissionFirstUseNone, Served: true}
+	const bundleRef = "example.targets/use@1"
+	bundle := wire.PermissionBundleDefinition{
+		BundleRef: bundleRef, OwnerContract: definition.OwnerContract, Label: "Use target", TargetType: definition.ResourceType,
+		SupportedSelectors: []wire.ResourceSelectorKind{wire.ResourceSelectorKindOne},
+		Members:            []wire.PermissionKey{{Action: definition.Action, ResourceProfile: definition.ResourceProfile}},
+		Disclosure:         "Fixture target use",
+	}
 	catalog, err := base.WithSelectors([]wire.SelectorPermissionDefinition{{Definition: definition, Label: "Use", Collection: "example.targets", RequestType: "string", SupportedSelectors: []wire.ResourceSelectorKind{wire.ResourceSelectorKindOne}}}, map[string]ResourceProfile{LegacyExactResourceProfile: {Prepare: func(raw []byte) ([]byte, error) {
 		if !valid(raw) {
 			return nil, errors.New("invalid")
 		}
 		return bytes.Clone(raw), nil
-	}, Validate: valid, Equal: bytes.Equal}}, nil, nil)
+	}, Validate: valid, Equal: bytes.Equal}}, []wire.PermissionBundleDefinition{bundle}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,6 +93,8 @@ func TestPermitAdmissionInvalidatesTypedLegacyProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := newMetaFixture(t)
+	now := time.Date(2026, 12, 1, 13, 30, 0, 0, time.UTC)
+	p.Clock = func() time.Time { return now }
 	selection := func(target string) wire.PermissionSelection {
 		raw, _ := json.Marshal(target)
 		return wire.PermissionSelection{Permission: wire.PermissionKey{Action: selectorUse, ResourceProfile: LegacyExactResourceProfile}, Selector: wire.ResourceSelector{Kind: wire.ResourceSelectorKindOne, Target: raw}}
@@ -91,11 +103,34 @@ func TestPermitAdmissionInvalidatesTypedLegacyProfile(t *testing.T) {
 		s      wire.Subject
 		target string
 		permit bool
-	}{{f.appA, "target", true}, {f.appB, "target", false}, {f.appA, "other", true}} {
-		out, err := p.SetSelectorRuleContext(t.Context(), selectorRevision(t, p), wire.SelectorRule{Subject: row.s, Selection: selection(row.target), Permit: row.permit}, RuleEdit{By: f.panel}, func() error { return nil })
+		ttl    time.Duration
+	}{
+		{f.appB, "target", false, time.Minute},
+		{f.panel, "target", true, time.Minute},
+	} {
+		out, err := p.SetSelectorRuleContext(t.Context(), selectorRevision(t, p), wire.SelectorRule{Subject: row.s, Selection: selection(row.target), Permit: row.permit}, RuleEdit{By: f.panel, TTL: row.ttl, Why: "fixture selector"}, func() error { return nil })
 		if err != nil || out.Outcome != wire.PolicyEditOutcomeApplied {
 			t.Fatal(out, err)
 		}
+	}
+	for _, resource := range []string{"target", "other"} {
+		out, err := p.ApplyBundleContext(t.Context(), selectorRevision(t, p), f.appA, bundleRef, selection(resource).Selector,
+			RuleEdit{By: f.panel, Why: "fixture bundle"}, func() error { return nil })
+		if err != nil || out.Outcome != wire.PolicyEditOutcomeApplied {
+			t.Fatal(out, err)
+		}
+	}
+	permit := true
+	if out, err := p.ChangeRule(selectorRevision(t, p), f.appB, selectorUse, "target", RuleEdit{By: f.panel, Permit: &permit, TTL: time.Minute, Why: "fixture exact"}, func() error { return nil }); err != nil || out.Outcome != wire.PolicyEditOutcomeApplied {
+		t.Fatal(out, err)
+	}
+	if out, err := p.ChangeRule(selectorRevision(t, p), f.appB, selectorUse, "unrelated", RuleEdit{By: f.panel, Permit: &permit, TTL: time.Minute, Why: "fixture exact"}, func() error { return nil }); err != nil || out.Outcome != wire.PolicyEditOutcomeApplied {
+		t.Fatal(out, err)
+	}
+	now = now.Add(time.Minute)
+	before, _, err := p.readDecision()
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err := p.ConfigurePermitAdmission(selectorUse, func(context.Context, wire.Subject, wire.PermissionSelection) (func() error, error) {
 		return func() error { return nil }, nil
@@ -105,14 +140,80 @@ func TestPermitAdmissionInvalidatesTypedLegacyProfile(t *testing.T) {
 	if err := p.InvalidateProviderPermitsContext(t.Context(), "target"); err != nil {
 		t.Fatal(err)
 	}
-	_, rows, err := p.SelectorSnapshotContext(t.Context())
-	if err != nil || len(rows) != 2 {
-		t.Fatal(rows, err)
+	after, _, err := p.readDecision()
+	if err != nil || len(before.BundleOrigins) != 2 || len(after.BundleOrigins) != 1 || len(after.SelectorRules) != 2 || len(after.Rules) != 1 {
+		t.Fatal(after, err)
 	}
-	for _, row := range rows {
-		if row.Rule.Permit && bytes.Equal(row.Rule.Selection.Selector.Target, selection("target").Selector.Target) {
-			t.Fatal("typed permit retained", row)
+	retired := map[string]string{}
+	recordRetirement := func(kind string, row any) {
+		raw, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
 		}
+		retired[string(raw)] = kind
+	}
+	expected := before
+	expected.Rules = slices.DeleteFunc(slices.Clone(before.Rules), func(row decisionRule) bool {
+		if row.Resource != "target" || !row.Permit {
+			return false
+		}
+		recordRetirement("rule", row)
+		return true
+	})
+	target := selection("target").Selector.Target
+	expected.SelectorRules = slices.DeleteFunc(slices.Clone(before.SelectorRules), func(row selectorRule) bool {
+		if !row.Permit || !bytes.Equal(row.Selection.Selector.Target, target) {
+			return false
+		}
+		recordRetirement("typed_rule", row)
+		return true
+	})
+	expected.BundleOrigins = slices.DeleteFunc(slices.Clone(before.BundleOrigins), func(origin storedBundleOrigin) bool {
+		return !slices.ContainsFunc(expected.SelectorRules, func(row selectorRule) bool { return row.OriginID == origin.ID })
+	})
+	const retirements = 3
+	if len(retired) != retirements || before.AuditHead == nil || after.AuditHead == nil || after.AuditHead.Seq != before.AuditHead.Seq+retirements {
+		t.Fatalf("want three retirements and three audit entries, got %d records and heads %+v to %+v", len(retired), before.AuditHead, after.AuditHead)
+	}
+	auditPath := AuditPathFor(p.path)
+	audit, err := VerifyAuditLog(auditPath)
+	if err != nil || len(audit.Entries) < retirements {
+		t.Fatalf("retirement audit: %+v, error %v", audit, err)
+	}
+	entries := audit.Entries[len(audit.Entries)-retirements:]
+	if entries[0].Prev != before.AuditHead.Hash {
+		t.Fatal("retirement audit does not continue the preceding saved head")
+	}
+	for _, entry := range entries {
+		record := string(entry.Before)
+		kind, ok := retired[record]
+		if !ok || entry.Kind != kind || entry.Cause != AuditCauseEdit || entry.Change != "removed" || len(entry.After) != 0 {
+			t.Fatalf("unexpected retirement audit entry: %+v", entry)
+		}
+		delete(retired, record)
+	}
+	if err := AuditMatchesState(auditPath, p.path); err != nil {
+		t.Fatal(err)
+	}
+	expected.AuditHead = after.AuditHead
+	want, _ := json.Marshal(expected)
+	got, _ := json.Marshal(after)
+	if !bytes.Equal(want, got) {
+		t.Fatalf("retirement changed protected typed or exact records: got %s want %s", got, want)
+	}
+	captured, err := os.ReadFile(p.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.InvalidateProviderPermitsContext(t.Context(), "target"); err != nil {
+		t.Fatal(err)
+	}
+	repeated, err := os.ReadFile(p.path)
+	if err != nil || !bytes.Equal(captured, repeated) {
+		t.Fatalf("repeated retirement wrote state: %v", err)
+	}
+	if err := AuditMatchesState(auditPath, p.path); err != nil {
+		t.Fatalf("repeated retirement changed the audit: %v", err)
 	}
 }
 

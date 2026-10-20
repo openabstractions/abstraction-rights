@@ -180,11 +180,12 @@ func (r *operatorReceiver) ObserveChangeRequest(id string, waitMS int64) (wire.C
 	if r.host.changes == nil {
 		return changeRefusal(wire.ChangeRequestOutcomeUnavailable), nil
 	}
-	ctx := r.ctx
 	if wait > 0 && r.observationContext != nil {
-		ctx = r.observationContext()
+		copy := *r
+		copy.ctx = r.observationContext()
+		r = &copy
 	}
-	state := r.host.changes.Observe(ctx, by, id, wait)
+	state := r.host.changes.Observe(r.ctx, by, id, wait)
 	if _, err := r.authorize(); err != nil {
 		return changeRefusal(changeOutcome(err)), nil
 	}

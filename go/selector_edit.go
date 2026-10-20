@@ -79,11 +79,24 @@ func legacyTargets(rules []wire.PolicyRule) []answerTarget {
 // CheckLegacyPermissionEffectContext evaluates all exact members at one policy
 // snapshot. It is the complete-effect companion of CheckLegacyOperationContext.
 func (p *DecisionPolicy) CheckLegacyPermissionEffectContext(ctx context.Context, effect wire.PermissionEffect, expected string) wire.BatchDecision {
+	finish := p.lifetime.beginRead()
+	if finish == nil {
+		return wire.BatchDecision{Outcome: wire.BatchCheckOutcomeUnavailable, Outcomes: []wire.DecisionOutcome{}}
+	}
+	defer finish()
+	if p.deferredNativeDecision(ctx, effect.Subject) != nil {
+		return wire.BatchDecision{Outcome: wire.BatchCheckOutcomeUnavailable, Outcomes: []wire.DecisionOutcome{}}
+	}
 	rules, ok := p.legacyPermissionRules(effect)
 	if !ok {
 		return wire.BatchDecision{Outcome: wire.BatchCheckOutcomeInvalid, Outcomes: []wire.DecisionOutcome{}}
 	}
-	f, revision, err := p.readDecisionContext(ctx)
+	// Every member names one subject; its own rules are its rule subject's
+	// (RIGHTS-A8).
+	if len(rules) > 0 {
+		ctx = p.withRuleSubject(ctx, rules[0].Subject, rules[0].Action, rules[0].Resource)
+	}
+	f, revision, err := p.readDecisionAdmitted(ctx)
 	if err != nil {
 		return wire.BatchDecision{Outcome: wire.BatchCheckOutcomeUnavailable, Outcomes: []wire.DecisionOutcome{}}
 	}
@@ -128,6 +141,11 @@ func legacyEffectEdit(result wire.PolicyEdit, err error, current []wire.Selector
 // ApplyLegacyPermissionEffect commits the Book-pinned exact effect and its
 // completion receipt through the existing legacy policy mutation owner.
 func (p *DecisionPolicy) ApplyLegacyPermissionEffect(ctx context.Context, expected string, effect wire.PermissionEffect, edit RuleEdit, id string, retained []string, authorize func() error) (wire.SelectorEdit, error) {
+	work, admissionErr := p.beginDecisionEdit(ctx)
+	if admissionErr != nil {
+		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeUnavailable, Current: []wire.SelectorRuleRecord{}}, admissionErr
+	}
+	defer work.finish()
 	rules, ok := p.legacyPermissionRules(effect)
 	receipt, valid := firstUseAllowReceipt(id, retained)
 	if !ok || !valid || edit.TTL != 0 || !edit.Deadline.IsZero() {
@@ -136,13 +154,18 @@ func (p *DecisionPolicy) ApplyLegacyPermissionEffect(ctx context.Context, expect
 	permit := true
 	edit.Permit, edit.QuestionID, edit.PreserveOtherSetter = &permit, id, true
 	current := []wire.SelectorRuleRecord{}
-	result, err := p.changeRulesBounded(ctx, expected, rules, edit, authorize, receipt, false, legacyFanout(rules), MaxPermissionEffect, func(f decisionFile, _ string) { current = legacyEffectState(f, rules) })
+	result, err := p.changeRulesBounded(ctx, work, expected, rules, edit, authorize, receipt, false, legacyFanout(rules), MaxPermissionEffect, func(f decisionFile, _ string) { current = legacyEffectState(f, rules) })
 	return legacyEffectEdit(result, err, current)
 }
 
 // ChangeLegacyPermissionEffectUnderAnswer atomically checks/renews the live
 // enrollment and writes every member with its stamped expiry and answerer.
 func (p *DecisionPolicy) ChangeLegacyPermissionEffectUnderAnswer(ctx context.Context, holder wire.Subject, effect wire.PermissionEffect, why, id string, allow bool, authorize func() error) (wire.SelectorEdit, error) {
+	work, admissionErr := p.beginDecisionEdit(ctx)
+	if admissionErr != nil {
+		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeUnavailable, Current: []wire.SelectorRuleRecord{}}, admissionErr
+	}
+	defer work.finish()
 	rules, ok := p.legacyPermissionRules(effect)
 	if !ok || !validAnswerID(id) || legacyFanout(rules) {
 		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeInvalid, Current: []wire.SelectorRuleRecord{}}, nil
@@ -156,13 +179,18 @@ func (p *DecisionPolicy) ChangeLegacyPermissionEffectUnderAnswer(ctx context.Con
 		id = ""
 	}
 	current := []wire.SelectorRuleRecord{}
-	result, err := p.changeRulesUnderAnswer(ctx, holder, rules[0].Subject, actions, rules[0].Resource, why, id, authorize, MaxPermissionEffect, func(f decisionFile, _ string) { current = legacyEffectState(f, rules) })
+	result, err := p.changeRulesUnderAnswer(ctx, work, holder, rules[0].Subject, actions, rules[0].Resource, why, id, authorize, MaxPermissionEffect, func(f decisionFile, _ string) { current = legacyEffectState(f, rules) })
 	return legacyEffectEdit(result, err, current)
 }
 
 // UndoLegacyPermissionEffect removes only the current rules carrying this
 // retained occurrence ID. A responder actor, when supplied, must still match.
 func (p *DecisionPolicy) UndoLegacyPermissionEffect(ctx context.Context, expected string, effect wire.PermissionEffect, answerer *wire.Subject, id string, authorize func() error) (wire.SelectorEdit, error) {
+	work, admissionErr := p.beginDecisionEdit(ctx)
+	if admissionErr != nil {
+		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeUnavailable, Current: []wire.SelectorRuleRecord{}}, admissionErr
+	}
+	defer work.finish()
 	rules, ok := p.legacyPermissionRules(effect)
 	if !ok || !validAnswerID(id) {
 		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeInvalid, Current: []wire.SelectorRuleRecord{}}, nil
@@ -172,7 +200,7 @@ func (p *DecisionPolicy) UndoLegacyPermissionEffect(ctx context.Context, expecte
 		holder = *answerer
 	}
 	current := []wire.SelectorRuleRecord{}
-	result, err := p.revokeAnswerPermits(ctx, expected, holder, rules[0].Subject, legacyTargets(rules), id, authorize, MaxPermissionEffect, answerer == nil, func(f decisionFile, _ string) { current = legacyEffectState(f, rules) })
+	result, err := p.revokeAnswerPermits(ctx, work, expected, holder, rules[0].Subject, legacyTargets(rules), id, authorize, MaxPermissionEffect, answerer == nil, func(f decisionFile, _ string) { current = legacyEffectState(f, rules) })
 	return legacyEffectEdit(result, err, current)
 }
 
@@ -188,9 +216,14 @@ type selectorChange struct {
 }
 
 func validSelectorEdit(expected string, edit RuleEdit) bool {
-	return boundedDecisionString(expected, 128) && edit.TTL >= 0 && edit.TTL <= MaxRuleTTL && edit.TTL%time.Millisecond == 0 && validWhy(edit.Why) && validStoredActor(edit.By)
+	return edit.HostBinding == "" && boundedDecisionString(expected, 128) && edit.TTL >= 0 && edit.TTL <= MaxRuleTTL && edit.TTL%time.Millisecond == 0 && validWhy(edit.Why) && validStoredActor(edit.By)
 }
 func (p *DecisionPolicy) SetSelectorRuleContext(ctx context.Context, expected string, rule wire.SelectorRule, edit RuleEdit, authorize func() error) (wire.SelectorEdit, error) {
+	work, admissionErr := p.beginDecisionEdit(ctx)
+	if admissionErr != nil {
+		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeUnavailable, Current: []wire.SelectorRuleRecord{}}, admissionErr
+	}
+	defer work.finish()
 	s, e := writableSubject(rule.Subject)
 	if e != nil {
 		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeInvalid, Current: []wire.SelectorRuleRecord{}}, e
@@ -206,12 +239,17 @@ func (p *DecisionPolicy) SetSelectorRuleContext(ctx context.Context, expected st
 		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeInvalid, Current: []wire.SelectorRuleRecord{}}, nil
 	}
 	permit := rule.Permit
-	return p.changeSelectors(ctx, expected, selectorChange{subject: s, selections: []wire.PermissionSelection{selection}, permit: &permit, edit: edit}, authorize)
+	return p.changeSelectors(ctx, work, expected, selectorChange{subject: s, selections: []wire.PermissionSelection{selection}, permit: &permit, edit: edit}, authorize)
 }
 
 // Removal addresses exact retained target bytes; it never resolves a program
 // again. Operator admission makes this read/removal assertion non-granting.
 func (p *DecisionPolicy) RemoveSelectorRuleContext(ctx context.Context, expected string, subject wire.Subject, selection wire.PermissionSelection, edit RuleEdit, authorize func() error) (wire.SelectorEdit, error) {
+	work, admissionErr := p.beginDecisionEdit(ctx)
+	if admissionErr != nil {
+		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeUnavailable, Current: []wire.SelectorRuleRecord{}}, admissionErr
+	}
+	defer work.finish()
 	s, e := writableSubject(subject)
 	if e != nil {
 		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeInvalid, Current: []wire.SelectorRuleRecord{}}, e
@@ -219,9 +257,14 @@ func (p *DecisionPolicy) RemoveSelectorRuleContext(ctx context.Context, expected
 	if p.Definitions == nil || !p.Definitions.ValidStoredSelection(selection) {
 		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeInvalid, Current: []wire.SelectorRuleRecord{}}, nil
 	}
-	return p.changeSelectors(ctx, expected, selectorChange{subject: s, selections: []wire.PermissionSelection{cloneSelection(selection)}, edit: edit}, authorize)
+	return p.changeSelectors(ctx, work, expected, selectorChange{subject: s, selections: []wire.PermissionSelection{cloneSelection(selection)}, edit: edit}, authorize)
 }
 func (p *DecisionPolicy) ApplyBundleContext(ctx context.Context, expected string, subject wire.Subject, ref string, selector wire.ResourceSelector, edit RuleEdit, authorize func() error) (wire.SelectorEdit, error) {
+	work, admissionErr := p.beginDecisionEdit(ctx)
+	if admissionErr != nil {
+		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeUnavailable, Current: []wire.SelectorRuleRecord{}}, admissionErr
+	}
+	defer work.finish()
 	effect, e := p.Definitions.PreparePermissionEffect(subject, nil, ref, &selector)
 	if e != nil {
 		if errors.Is(e, ErrPermissionUnavailable) {
@@ -230,19 +273,29 @@ func (p *DecisionPolicy) ApplyBundleContext(ctx context.Context, expected string
 		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeInvalid, Current: []wire.SelectorRuleRecord{}}, nil
 	}
 	permit := true
-	return p.changeSelectors(ctx, expected, selectorChange{subject: effect.Subject, selections: effect.Selections, permit: &permit, edit: edit, expansion: effect.Bundle}, authorize)
+	return p.changeSelectors(ctx, work, expected, selectorChange{subject: effect.Subject, selections: effect.Selections, permit: &permit, edit: edit, expansion: effect.Bundle}, authorize)
 }
 func (p *DecisionPolicy) RemoveBundleContext(ctx context.Context, expected string, subject wire.Subject, id string, edit RuleEdit, authorize func() error) (wire.SelectorEdit, error) {
+	work, admissionErr := p.beginDecisionEdit(ctx)
+	if admissionErr != nil {
+		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeUnavailable, Current: []wire.SelectorRuleRecord{}}, admissionErr
+	}
+	defer work.finish()
 	s, e := writableSubject(subject)
 	if e != nil || !boundedDecisionString(id, 128) {
 		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeInvalid, Current: []wire.SelectorRuleRecord{}}, e
 	}
-	return p.changeSelectors(ctx, expected, selectorChange{subject: s, edit: edit, removeOrigin: id}, authorize)
+	return p.changeSelectors(ctx, work, expected, selectorChange{subject: s, edit: edit, removeOrigin: id}, authorize)
 }
 
 // ApplyPermissionEffect takes only the trusted pinned Book's canonical effect.
 // Completion proof and every member commit together; revoked effects never replay.
 func (p *DecisionPolicy) ApplyPermissionEffect(ctx context.Context, expected string, effect wire.PermissionEffect, edit RuleEdit, id string, retained []string, authorize func() error) (wire.SelectorEdit, error) {
+	work, admissionErr := p.beginDecisionEdit(ctx)
+	if admissionErr != nil {
+		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeUnavailable, Current: []wire.SelectorRuleRecord{}}, admissionErr
+	}
+	defer work.finish()
 	if p.Definitions == nil || !p.Definitions.ValidPermissionEffect(effect) || !validAnswerID(id) || len(retained) > MaxAppliedOperatorAnswers || !slices.Contains(retained, id) {
 		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeInvalid, Current: []wire.SelectorRuleRecord{}}, nil
 	}
@@ -256,20 +309,26 @@ func (p *DecisionPolicy) ApplyPermissionEffect(ctx context.Context, expected str
 	permit := true
 	edit.QuestionID = id
 	edit.PreserveOtherSetter = true
-	return p.changeSelectors(ctx, expected, selectorChange{subject: effect.Subject, selections: cloneSelections(effect.Selections), permit: &permit, edit: edit, expansion: effect.Bundle, receipt: &operatorAllowReceipt{id, retained}}, authorize)
+	return p.changeSelectors(ctx, work, expected, selectorChange{subject: effect.Subject, selections: cloneSelections(effect.Selections), permit: &permit, edit: edit, expansion: effect.Bundle, receipt: &operatorAllowReceipt{id: id, retained: retained}}, authorize)
 }
 func (p *DecisionPolicy) UndoPermissionEffect(ctx context.Context, expected string, effect wire.PermissionEffect, operator wire.Subject, id string, authorize func() error) (wire.SelectorEdit, error) {
+	work, admissionErr := p.beginDecisionEdit(ctx)
+	if admissionErr != nil {
+		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeUnavailable, Current: []wire.SelectorRuleRecord{}}, admissionErr
+	}
+	defer work.finish()
 	if p.Definitions == nil || !p.Definitions.ValidStoredPermissionEffect(effect) || !validAnswerID(id) {
 		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeInvalid, Current: []wire.SelectorRuleRecord{}}, nil
 	}
-	return p.changeSelectors(ctx, expected, selectorChange{subject: effect.Subject, selections: cloneSelections(effect.Selections), edit: RuleEdit{By: operator}, undoID: id}, authorize)
+	return p.changeSelectors(ctx, work, expected, selectorChange{subject: effect.Subject, selections: cloneSelections(effect.Selections), edit: RuleEdit{By: operator}, undoID: id}, authorize)
 }
 func (p *DecisionPolicy) AppliedPermissionEffect(id string) (bool, error) {
 	f, _, e := p.readDecision()
 	return slices.Contains(f.AppliedTypedAnswers, id), e
 }
 
-func (p *DecisionPolicy) changeSelectors(ctx context.Context, expected string, change selectorChange, authorize func() error) (wire.SelectorEdit, error) {
+// The caller owns work admission through preparation and the save and report.
+func (p *DecisionPolicy) changeSelectors(ctx context.Context, work *decisionEditAdmission, expected string, change selectorChange, authorize func() error) (wire.SelectorEdit, error) {
 	refuse := func(out wire.PolicyEditOutcome) wire.SelectorEdit {
 		return wire.SelectorEdit{Outcome: out, Current: []wire.SelectorRuleRecord{}}
 	}
@@ -300,7 +359,7 @@ func (p *DecisionPolicy) changeSelectors(ctx context.Context, expected string, c
 	}
 	result := refuse(wire.PolicyEditOutcomeUnavailable)
 	noWrite := errors.New("rights: selector no write")
-	err := p.changeContext(ctx, func(data []byte) ([]byte, error) {
+	err := work.save(ctx, func(data []byte) ([]byte, error) {
 		for _, guard := range guards {
 			if err := guard(); err != nil {
 				return nil, err

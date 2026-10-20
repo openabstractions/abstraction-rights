@@ -949,8 +949,9 @@ pub mod service_error_code {
     pub const UNKNOWN_SERVICE: &str = "unknown_service";
     pub const UNKNOWN_METHOD: &str = "unknown_method";
     pub const WRONG_MODE: &str = "wrong_mode";
+    pub const INTERNAL: &str = "internal";
     /// Every name this definition declares, in declaration order.
-    pub const ALL: [&str; 6] = [HANDLER_ERROR, INVALID_RESULT, UNKNOWN_VERSION, UNKNOWN_SERVICE, UNKNOWN_METHOD, WRONG_MODE];
+    pub const ALL: [&str; 7] = [HANDLER_ERROR, INVALID_RESULT, UNKNOWN_VERSION, UNKNOWN_SERVICE, UNKNOWN_METHOD, WRONG_MODE, INTERNAL];
 }
 
 pub const OPERATIONS: [&str; 9] = ["register", "ask", "hold", "check", "apps", "grant", "revoke", "forget", "holds"];
@@ -958,6 +959,8 @@ pub const OPERATIONS: [&str; 9] = ["register", "ask", "hold", "check", "apps", "
 pub const KNOWN_RIGHTS: [&str; 1] = ["awake"];
 
 pub const REFUSAL_CODES: [&str; 15] = ["internal", "invalid_request", "caller_refused", "unknown_operation", "not_administrator", "pending", "denied", "denied_permanently", "unsupported_hold", "platform_refused", "unknown_app", "unknown_right", "not_granted", "bad_secret", "bad_token"];
+
+pub const LEGACY_EXACT_RESOURCE_PROFILE: &str = "abstraction.rights/legacy-exact-string@1";
 
 pub const RESOURCE_ACTIONS: [&str; 11] = ["abstraction.storage/content.read", "abstraction.storage/content.write", "abstraction.job/acceptance.submit", "abstraction.job/acceptance.cancel", "abstraction.config/user.replace", "abstraction.logging/history.read", "abstraction.model/lookup", "abstraction.router/inventory.read", "abstraction.router/route", "abstraction.storage/content.observe", "abstraction.storage/content.remove"];
 
@@ -1025,8 +1028,11 @@ pub struct ResponseMetadata {
 
 /// [Subject](https://openabstractions.github.io/reference.html#concept-rights.subject):
 /// Receiving policy account and program target. Native programs use the shared
-/// absolute-path/MSIX grammar; the distinct remote kind is remote:<64 lowercase
-/// hex leaf-SPKI-SHA256> from the shared live-pin mapping. Remote targets match
+/// absolute-path/MSIX grammar; a signed application's rules name
+/// publisher:<publisher>/<product> (RIGHTS-A8), which a decision uses for a
+/// caller whose bound code proves that publisher and which never acts as native
+/// authority; the distinct remote kind is remote:<64 lowercase hex
+/// leaf-SPKI-SHA256> from the shared live-pin mapping. Remote targets match
 /// exact account/token/action/resource only, with no defaults, wildcard
 /// selectors or native operator authority. This serialized subject is an
 /// assertion by an explicitly authorized native enforcement point, contains no
@@ -1328,6 +1334,24 @@ pub struct DefaultPage {
     pub outcome: PolicyPageOutcome,
     pub revision: ::std::string::String,
     pub defaults: ::std::vec::Vec<AccountDefault>,
+}
+
+/// One default compiled into the answering rights engine. The name identifies
+/// the policy, the action and resource name its target form, and every decision
+/// supplies its own proof. A compiled default has no switch.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompiledDefault {
+    pub name: ::std::string::String,
+    pub action: ::std::string::String,
+    pub resource: ::std::string::String,
+}
+
+/// The answering engine's compiled defaults, sorted by name. A page may be
+/// empty. Refusals carry no defaults.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledDefaultPage {
+    pub outcome: PolicyPageOutcome,
+    pub defaults: ::std::vec::Vec<CompiledDefault>,
 }
 
 /// applied and conflict carry the revision and the named default's current
@@ -1728,6 +1752,10 @@ struct OAAuthorizationOperatorExplainForArguments {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OAAuthorizationOperatorListCompiledDefaultsArguments {
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct OAAuthorizationOperatorListDefaultsArguments {
 }
 
@@ -1845,6 +1873,7 @@ struct OAServiceFrame {
     service: ::std::string::String,
     method: ::std::string::String,
     arguments: Raw,
+    timeout_ms: ::std::option::Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1950,6 +1979,11 @@ struct OAAuthorizationOperatorRetireActionResult {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OAAuthorizationOperatorExplainForResult {
     value: DecisionExplanation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OAAuthorizationOperatorListCompiledDefaultsResult {
+    value: CompiledDefaultPage,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2937,6 +2971,59 @@ fn enc_default_page(out: &mut ::std::vec::Vec<u8>, v: &DefaultPage, depth: i32) 
     esc(out, "defaults");
     out.extend_from_slice(b": ");
     enc_list(out, &v.defaults, depth + 1, enc_account_default);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_compiled_default(out: &mut ::std::vec::Vec<u8>, v: &CompiledDefault, depth: i32) {
+    let n = v.name.len();
+    if !(1..=64).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.name.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.action.len();
+    if !(1..=128).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.action.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.resource.len();
+    if !(1..=1024).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.resource.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "name");
+    out.extend_from_slice(b": ");
+    esc(out, &v.name);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "action");
+    out.extend_from_slice(b": ");
+    esc(out, &v.action);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "resource");
+    out.extend_from_slice(b": ");
+    esc(out, &v.resource);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_compiled_default_page(out: &mut ::std::vec::Vec<u8>, v: &CompiledDefaultPage, depth: i32) {
+    let n = v.defaults.len();
+    if n > 32 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out.extend_from_slice(b": ");
+    esc(out, v.outcome.as_str());
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "defaults");
+    out.extend_from_slice(b": ");
+    enc_list(out, &v.defaults, depth + 1, enc_compiled_default);
     out.push(b'\n');
     pad(out, depth);
     out.push(b'}');
@@ -4198,6 +4285,11 @@ fn enc_oa_authorization_operator_explain_for_arguments(out: &mut ::std::vec::Vec
     out.push(b'}');
 }
 
+fn enc_oa_authorization_operator_list_compiled_defaults_arguments(out: &mut ::std::vec::Vec<u8>, _v: &OAAuthorizationOperatorListCompiledDefaultsArguments, _depth: i32) {
+    out.push(b'{');
+    out.push(b'}');
+}
+
 fn enc_oa_authorization_operator_list_defaults_arguments(out: &mut ::std::vec::Vec<u8>, _v: &OAAuthorizationOperatorListDefaultsArguments, _depth: i32) {
     out.push(b'{');
     out.push(b'}');
@@ -4574,6 +4666,14 @@ fn enc_oa_service_frame(out: &mut ::std::vec::Vec<u8>, v: &OAServiceFrame, depth
     esc(out, "arguments");
     out.extend_from_slice(b": ");
     out.extend_from_slice(&v.arguments);
+    if let Some(value) = &v.timeout_ms {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "timeout_ms");
+        out.extend_from_slice(b": ");
+        num(out, *value);
+    }
     out.push(b'\n');
     pad(out, depth);
     out.push(b'}');
@@ -7095,6 +7195,159 @@ fn decode_default_page(r: &mut Reader) -> ::std::result::Result<DefaultPage, Ref
     Ok(DefaultPage {
         outcome: field_outcome,
         revision: field_revision,
+        defaults: field_defaults,
+    })
+}
+
+fn decode_compiled_default(r: &mut Reader) -> ::std::result::Result<CompiledDefault, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_name: ::std::string::String = ::std::default::Default::default();
+    let mut field_action: ::std::string::String = ::std::default::Default::default();
+    let mut field_resource: ::std::string::String = ::std::default::Default::default();
+    let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "name" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_name = r.string()?;
+                }
+                "action" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_action = r.string()?;
+                }
+                "resource" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_resource = r.string()?;
+                }
+                _ => {
+                    if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
+                    r.skip_value()?;
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 7 != 7 {
+        return r.refuse("missing_field");
+    }
+    let n = field_name.len();
+    if !(1..=64).contains(&n) { return r.refuse("bad_value"); }
+    if field_name.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_action.len();
+    if !(1..=128).contains(&n) { return r.refuse("bad_value"); }
+    if field_action.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_resource.len();
+    if !(1..=1024).contains(&n) { return r.refuse("bad_value"); }
+    if field_resource.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(CompiledDefault {
+        name: field_name,
+        action: field_action,
+        resource: field_resource,
+    })
+}
+
+fn decode_compiled_default_page(r: &mut Reader) -> ::std::result::Result<CompiledDefaultPage, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_outcome: ::std::option::Option<::std::string::String> = None;
+    let mut field_defaults: ::std::vec::Vec<CompiledDefault> = ::std::default::Default::default();
+    let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "outcome" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_outcome = Some(r.string()?);
+                }
+                "defaults" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_defaults = decode_list(r, decode_compiled_default)?;
+                }
+                _ => {
+                    if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
+                    r.skip_value()?;
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 3 != 3 {
+        return r.refuse("missing_field");
+    }
+    let n = field_defaults.len();
+    if n > 32 { return r.refuse("bad_value"); }
+    let Some(field_outcome) = field_outcome.as_deref().and_then(PolicyPageOutcome::from_wire) else {
+        return r.refuse("bad_enum");
+    };
+    Ok(CompiledDefaultPage {
+        outcome: field_outcome,
         defaults: field_defaults,
     })
 }
@@ -10485,6 +10738,32 @@ fn decode_oa_authorization_operator_explain_for_arguments(r: &mut Reader) -> ::s
     })
 }
 
+fn decode_oa_authorization_operator_list_compiled_defaults_arguments(r: &mut Reader) -> ::std::result::Result<OAAuthorizationOperatorListCompiledDefaultsArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    r.skip_ws();
+    if r.at() != b'}' {
+        if r.at() != b'"' {
+            return r.refuse("malformed");
+        }
+        r.string()?;
+        r.skip_ws();
+        if r.at() != b':' {
+            return r.refuse("malformed");
+        }
+        return r.refuse("unknown_field");
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    Ok(OAAuthorizationOperatorListCompiledDefaultsArguments {})
+}
+
 fn decode_oa_authorization_operator_list_defaults_arguments(r: &mut Reader) -> ::std::result::Result<OAAuthorizationOperatorListDefaultsArguments, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -11647,6 +11926,7 @@ fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFra
     let mut field_service: ::std::string::String = ::std::default::Default::default();
     let mut field_method: ::std::string::String = ::std::default::Default::default();
     let mut field_arguments: Raw = ::std::default::Default::default();
+    let mut field_timeout_ms: ::std::option::Option<i64> = None;
     let mut seen: u32 = 0;
     r.skip_ws();
     if r.at() != b'}' {
@@ -11691,6 +11971,13 @@ fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFra
                     seen |= 8;
                     field_arguments = r.raw_value()?;
                 }
+                "timeout_ms" => {
+                    if seen & 16 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 16;
+                    field_timeout_ms = Some(r.integer(i64::MIN, i64::MAX)?);
+                }
                 _ => {
                     return r.refuse("unknown_field");
                 }
@@ -11715,6 +12002,7 @@ fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFra
         service: field_service,
         method: field_method,
         arguments: field_arguments,
+        timeout_ms: field_timeout_ms,
     })
 }
 
@@ -12893,6 +13181,63 @@ fn decode_oa_authorization_operator_explain_for_result(r: &mut Reader) -> ::std:
         return r.refuse("missing_field");
     };
     Ok(OAAuthorizationOperatorExplainForResult {
+        value: field_value,
+    })
+}
+
+fn decode_oa_authorization_operator_list_compiled_defaults_result(r: &mut Reader) -> ::std::result::Result<OAAuthorizationOperatorListCompiledDefaultsResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<CompiledDefaultPage> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_compiled_default_page(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OAAuthorizationOperatorListCompiledDefaultsResult {
         value: field_value,
     })
 }
@@ -14355,6 +14700,42 @@ impl JsonRecord for DefaultPage {
     }
 }
 
+impl JsonRecord for CompiledDefault {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_compiled_default(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_compiled_default(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
+impl JsonRecord for CompiledDefaultPage {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_compiled_default_page(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_compiled_default_page(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
 impl JsonRecord for DefaultEdit {
     fn to_json(&self) -> ::std::vec::Vec<u8> {
         let mut out = ::std::vec::Vec::new();
@@ -14976,6 +15357,10 @@ fn service_check_oa_authorization_operator_explain_for_arguments(v: &OAAuthoriza
     Ok(())
 }
 
+fn service_check_oa_authorization_operator_list_compiled_defaults_arguments(_v: &OAAuthorizationOperatorListCompiledDefaultsArguments) -> ::std::result::Result<(), Refusal> {
+    Ok(())
+}
+
 fn service_check_oa_authorization_operator_list_defaults_arguments(_v: &OAAuthorizationOperatorListDefaultsArguments) -> ::std::result::Result<(), Refusal> {
     Ok(())
 }
@@ -15110,6 +15495,19 @@ fn service_encode<T>(value: &T, check: fn(&T) -> ::std::result::Result<(), Refus
     Ok(data)
 }
 
+fn service_exchange_timed<T: FrameTransport>(transport: &T, mut request: OAServiceFrame) -> ::std::result::Result<::std::vec::Vec<u8>, CallError<T::Error>> {
+    let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
+    request.timeout_ms = Some(0);
+    let timed = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
+    // The closed, depth-zero envelope writes timeout_ms last. Anchor the
+    // split after the arguments, which can contain opaque JSON.
+    let prefix = timed.strip_suffix(b"\"timeout_ms\": 0\n}").ok_or_else(|| {
+        CallError::Refusal(Refusal { word: "malformed", offset: timed.len() })
+    })?;
+    let value = prefix.len() + b"\"timeout_ms\": ".len();
+    transport.exchange_frame_timed(&frame, &timed[..value], &timed[value + 1..]).map_err(CallError::Transport)
+}
+
 /// General exact-rule authorization decision point with a bounded, registrable
 /// catalogue and persistence. Unknown, absent, unspecified, expired, failed and
 /// refused decisions never permit. Explicitly authorized operator configuration
@@ -15163,9 +15561,8 @@ impl<T: FrameTransport> Authorization for AuthorizationClient<T> {
     fn decide_for_at_least_revision(&self, subject: Subject, action: ::std::string::String, resource: ::std::string::String, at_least_revision: ::std::string::String) -> ::std::result::Result<RevisionDecision, Self::Error> {
         let args = OAAuthorizationDecideForAtLeastRevisionArguments { subject, action, resource, at_least_revision };
         let arguments = service_encode(&args, service_check_oa_authorization_decide_for_at_least_revision_arguments, enc_oa_authorization_decide_for_at_least_revision_arguments, decode_oa_authorization_decide_for_at_least_revision_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/authorization@1".into(), method: "DecideForAtLeastRevision".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/authorization@1".into(), method: "DecideForAtLeastRevision".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15187,9 +15584,8 @@ impl<T: FrameTransport> Authorization for AuthorizationClient<T> {
     fn list_action_descriptions(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<DescriptionPage, Self::Error> {
         let args = OAAuthorizationListActionDescriptionsArguments { cursor, limit };
         let arguments = service_encode(&args, service_check_oa_authorization_list_action_descriptions_arguments, enc_oa_authorization_list_action_descriptions_arguments, decode_oa_authorization_list_action_descriptions_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/authorization@1".into(), method: "ListActionDescriptions".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/authorization@1".into(), method: "ListActionDescriptions".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15211,9 +15607,8 @@ impl<T: FrameTransport> Authorization for AuthorizationClient<T> {
     fn decide(&self, action: ::std::string::String, resource: ::std::string::String) -> ::std::result::Result<Decision, Self::Error> {
         let args = OAAuthorizationDecideArguments { action, resource };
         let arguments = service_encode(&args, service_check_oa_authorization_decide_arguments, enc_oa_authorization_decide_arguments, decode_oa_authorization_decide_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/authorization@1".into(), method: "Decide".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/authorization@1".into(), method: "Decide".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15235,9 +15630,8 @@ impl<T: FrameTransport> Authorization for AuthorizationClient<T> {
     fn decide_for(&self, subject: Subject, action: ::std::string::String, resource: ::std::string::String) -> ::std::result::Result<Decision, Self::Error> {
         let args = OAAuthorizationDecideForArguments { subject, action, resource };
         let arguments = service_encode(&args, service_check_oa_authorization_decide_for_arguments, enc_oa_authorization_decide_for_arguments, decode_oa_authorization_decide_for_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/authorization@1".into(), method: "DecideFor".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/authorization@1".into(), method: "DecideFor".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15368,6 +15762,11 @@ pub trait AuthorizationOperator {
     /// nothing and changes no rule or cache. An earlier operator@1 service
     /// returns unknown_method.
     fn explain_for(&self, subject: Subject, action: ::std::string::String, resource: ::std::string::String) -> ::std::result::Result<DecisionExplanation, Self::Error>;
+    /// Read the answering engine's compiled defaults with ListDefaults
+    /// authorization rechecked before returning (RIGHTS-O13). This read
+    /// supplies policy metadata only. An earlier operator@1 service returns
+    /// unknown_method.
+    fn list_compiled_defaults(&self) -> ::std::result::Result<CompiledDefaultPage, Self::Error>;
     /// Read every configured account-wide default and its switch under operator
     /// authorization, rechecked before returning. An earlier operator@1 service
     /// returns unknown_method.
@@ -15419,9 +15818,8 @@ impl<T: FrameTransport> AuthorizationOperator for AuthorizationOperatorClient<T>
     fn observe_policy(&self, after: ::std::string::String, wait_ms: i64) -> ::std::result::Result<PolicyObservation, Self::Error> {
         let args = OAAuthorizationOperatorObservePolicyArguments { after, wait_ms };
         let arguments = service_encode(&args, service_check_oa_authorization_operator_observe_policy_arguments, enc_oa_authorization_operator_observe_policy_arguments, decode_oa_authorization_operator_observe_policy_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "ObservePolicy".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "ObservePolicy".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15443,9 +15841,8 @@ impl<T: FrameTransport> AuthorizationOperator for AuthorizationOperatorClient<T>
     fn register_described_action(&self, expected_revision: ::std::string::String, description: ActionDescription) -> ::std::result::Result<DescriptionEdit, Self::Error> {
         let args = OAAuthorizationOperatorRegisterDescribedActionArguments { expected_revision, description };
         let arguments = service_encode(&args, service_check_oa_authorization_operator_register_described_action_arguments, enc_oa_authorization_operator_register_described_action_arguments, decode_oa_authorization_operator_register_described_action_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "RegisterDescribedAction".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "RegisterDescribedAction".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15467,9 +15864,8 @@ impl<T: FrameTransport> AuthorizationOperator for AuthorizationOperatorClient<T>
     fn apply_first_use_allow(&self, expected_revision: ::std::string::String, question_id: ::std::string::String) -> ::std::result::Result<PolicyEdit, Self::Error> {
         let args = OAAuthorizationOperatorApplyFirstUseAllowArguments { expected_revision, question_id };
         let arguments = service_encode(&args, service_check_oa_authorization_operator_apply_first_use_allow_arguments, enc_oa_authorization_operator_apply_first_use_allow_arguments, decode_oa_authorization_operator_apply_first_use_allow_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "ApplyFirstUseAllow".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "ApplyFirstUseAllow".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15491,9 +15887,8 @@ impl<T: FrameTransport> AuthorizationOperator for AuthorizationOperatorClient<T>
     fn list_policy(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<PolicyPage, Self::Error> {
         let args = OAAuthorizationOperatorListPolicyArguments { cursor, limit };
         let arguments = service_encode(&args, service_check_oa_authorization_operator_list_policy_arguments, enc_oa_authorization_operator_list_policy_arguments, decode_oa_authorization_operator_list_policy_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "ListPolicy".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "ListPolicy".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15515,9 +15910,8 @@ impl<T: FrameTransport> AuthorizationOperator for AuthorizationOperatorClient<T>
     fn set_rule(&self, expected_revision: ::std::string::String, rule: PolicyRule) -> ::std::result::Result<PolicyEdit, Self::Error> {
         let args = OAAuthorizationOperatorSetRuleArguments { expected_revision, rule };
         let arguments = service_encode(&args, service_check_oa_authorization_operator_set_rule_arguments, enc_oa_authorization_operator_set_rule_arguments, decode_oa_authorization_operator_set_rule_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "SetRule".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "SetRule".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15539,9 +15933,8 @@ impl<T: FrameTransport> AuthorizationOperator for AuthorizationOperatorClient<T>
     fn revoke_rule(&self, expected_revision: ::std::string::String, subject: Subject, action: ::std::string::String, resource: ::std::string::String) -> ::std::result::Result<PolicyEdit, Self::Error> {
         let args = OAAuthorizationOperatorRevokeRuleArguments { expected_revision, subject, action, resource };
         let arguments = service_encode(&args, service_check_oa_authorization_operator_revoke_rule_arguments, enc_oa_authorization_operator_revoke_rule_arguments, decode_oa_authorization_operator_revoke_rule_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "RevokeRule".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "RevokeRule".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15563,9 +15956,8 @@ impl<T: FrameTransport> AuthorizationOperator for AuthorizationOperatorClient<T>
     fn stop_answerer(&self, expected_revision: ::std::string::String, answerer: Subject, also_revoke_grants: bool) -> ::std::result::Result<PolicyEdit, Self::Error> {
         let args = OAAuthorizationOperatorStopAnswererArguments { expected_revision, answerer, also_revoke_grants };
         let arguments = service_encode(&args, service_check_oa_authorization_operator_stop_answerer_arguments, enc_oa_authorization_operator_stop_answerer_arguments, decode_oa_authorization_operator_stop_answerer_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "StopAnswerer".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "StopAnswerer".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15587,9 +15979,8 @@ impl<T: FrameTransport> AuthorizationOperator for AuthorizationOperatorClient<T>
     fn revoke_answer_permits(&self, expected_revision: ::std::string::String, answerer: Subject, target: Subject, actions: ::std::vec::Vec<::std::string::String>, resource: ::std::string::String, question_id: ::std::string::String) -> ::std::result::Result<PolicyEdit, Self::Error> {
         let args = OAAuthorizationOperatorRevokeAnswerPermitsArguments { expected_revision, answerer, target, actions, resource, question_id };
         let arguments = service_encode(&args, service_check_oa_authorization_operator_revoke_answer_permits_arguments, enc_oa_authorization_operator_revoke_answer_permits_arguments, decode_oa_authorization_operator_revoke_answer_permits_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "RevokeAnswerPermits".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "RevokeAnswerPermits".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15611,9 +16002,8 @@ impl<T: FrameTransport> AuthorizationOperator for AuthorizationOperatorClient<T>
     fn set_rule_for(&self, expected_revision: ::std::string::String, rule: PolicyRule, ttl_ms: i64, why: ::std::string::String) -> ::std::result::Result<PolicyEdit, Self::Error> {
         let args = OAAuthorizationOperatorSetRuleForArguments { expected_revision, rule, ttl_ms, why };
         let arguments = service_encode(&args, service_check_oa_authorization_operator_set_rule_for_arguments, enc_oa_authorization_operator_set_rule_for_arguments, decode_oa_authorization_operator_set_rule_for_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "SetRuleFor".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "SetRuleFor".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15635,9 +16025,8 @@ impl<T: FrameTransport> AuthorizationOperator for AuthorizationOperatorClient<T>
     fn set_rules_for(&self, expected_revision: ::std::string::String, rules: ::std::vec::Vec<PolicyRule>, ttl_ms: i64, why: ::std::string::String) -> ::std::result::Result<PolicyEdit, Self::Error> {
         let args = OAAuthorizationOperatorSetRulesForArguments { expected_revision, rules, ttl_ms, why };
         let arguments = service_encode(&args, service_check_oa_authorization_operator_set_rules_for_arguments, enc_oa_authorization_operator_set_rules_for_arguments, decode_oa_authorization_operator_set_rules_for_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "SetRulesFor".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "SetRulesFor".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15659,9 +16048,8 @@ impl<T: FrameTransport> AuthorizationOperator for AuthorizationOperatorClient<T>
     fn read_rule(&self, subject: Subject, action: ::std::string::String, resource: ::std::string::String) -> ::std::result::Result<RuleRead, Self::Error> {
         let args = OAAuthorizationOperatorReadRuleArguments { subject, action, resource };
         let arguments = service_encode(&args, service_check_oa_authorization_operator_read_rule_arguments, enc_oa_authorization_operator_read_rule_arguments, decode_oa_authorization_operator_read_rule_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "ReadRule".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "ReadRule".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15683,9 +16071,8 @@ impl<T: FrameTransport> AuthorizationOperator for AuthorizationOperatorClient<T>
     fn register_action(&self, expected_revision: ::std::string::String, action: ::std::string::String) -> ::std::result::Result<ActionEdit, Self::Error> {
         let args = OAAuthorizationOperatorRegisterActionArguments { expected_revision, action };
         let arguments = service_encode(&args, service_check_oa_authorization_operator_register_action_arguments, enc_oa_authorization_operator_register_action_arguments, decode_oa_authorization_operator_register_action_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "RegisterAction".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "RegisterAction".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15707,9 +16094,8 @@ impl<T: FrameTransport> AuthorizationOperator for AuthorizationOperatorClient<T>
     fn retire_action(&self, expected_revision: ::std::string::String, action: ::std::string::String) -> ::std::result::Result<ActionEdit, Self::Error> {
         let args = OAAuthorizationOperatorRetireActionArguments { expected_revision, action };
         let arguments = service_encode(&args, service_check_oa_authorization_operator_retire_action_arguments, enc_oa_authorization_operator_retire_action_arguments, decode_oa_authorization_operator_retire_action_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "RetireAction".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "RetireAction".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15731,9 +16117,8 @@ impl<T: FrameTransport> AuthorizationOperator for AuthorizationOperatorClient<T>
     fn explain_for(&self, subject: Subject, action: ::std::string::String, resource: ::std::string::String) -> ::std::result::Result<DecisionExplanation, Self::Error> {
         let args = OAAuthorizationOperatorExplainForArguments { subject, action, resource };
         let arguments = service_encode(&args, service_check_oa_authorization_operator_explain_for_arguments, enc_oa_authorization_operator_explain_for_arguments, decode_oa_authorization_operator_explain_for_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "ExplainFor".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "ExplainFor".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15752,12 +16137,34 @@ impl<T: FrameTransport> AuthorizationOperator for AuthorizationOperatorClient<T>
         Ok(result.value)
     }
 
+    fn list_compiled_defaults(&self) -> ::std::result::Result<CompiledDefaultPage, Self::Error> {
+        let args = OAAuthorizationOperatorListCompiledDefaultsArguments {};
+        let arguments = service_encode(&args, service_check_oa_authorization_operator_list_compiled_defaults_arguments, enc_oa_authorization_operator_list_compiled_defaults_arguments, decode_oa_authorization_operator_list_compiled_defaults_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "ListCompiledDefaults".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.rights/operator@1" || reply.method != "ListCompiledDefaults" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_authorization_operator_list_compiled_defaults_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
+    }
+
     fn list_defaults(&self) -> ::std::result::Result<DefaultPage, Self::Error> {
         let args = OAAuthorizationOperatorListDefaultsArguments {};
         let arguments = service_encode(&args, service_check_oa_authorization_operator_list_defaults_arguments, enc_oa_authorization_operator_list_defaults_arguments, decode_oa_authorization_operator_list_defaults_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "ListDefaults".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "ListDefaults".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15779,9 +16186,8 @@ impl<T: FrameTransport> AuthorizationOperator for AuthorizationOperatorClient<T>
     fn request_change(&self, change: PolicyChange, wait_ms: i64) -> ::std::result::Result<ChangeRequestState, Self::Error> {
         let args = OAAuthorizationOperatorRequestChangeArguments { change, wait_ms };
         let arguments = service_encode(&args, service_check_oa_authorization_operator_request_change_arguments, enc_oa_authorization_operator_request_change_arguments, decode_oa_authorization_operator_request_change_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "RequestChange".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "RequestChange".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15803,9 +16209,8 @@ impl<T: FrameTransport> AuthorizationOperator for AuthorizationOperatorClient<T>
     fn observe_change_request(&self, id: ::std::string::String, wait_ms: i64) -> ::std::result::Result<ChangeRequestState, Self::Error> {
         let args = OAAuthorizationOperatorObserveChangeRequestArguments { id, wait_ms };
         let arguments = service_encode(&args, service_check_oa_authorization_operator_observe_change_request_arguments, enc_oa_authorization_operator_observe_change_request_arguments, decode_oa_authorization_operator_observe_change_request_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "ObserveChangeRequest".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "ObserveChangeRequest".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15827,9 +16232,8 @@ impl<T: FrameTransport> AuthorizationOperator for AuthorizationOperatorClient<T>
     fn list_change_requests(&self) -> ::std::result::Result<ChangeRequestPage, Self::Error> {
         let args = OAAuthorizationOperatorListChangeRequestsArguments {};
         let arguments = service_encode(&args, service_check_oa_authorization_operator_list_change_requests_arguments, enc_oa_authorization_operator_list_change_requests_arguments, decode_oa_authorization_operator_list_change_requests_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "ListChangeRequests".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "ListChangeRequests".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15851,9 +16255,8 @@ impl<T: FrameTransport> AuthorizationOperator for AuthorizationOperatorClient<T>
     fn set_default(&self, expected_revision: ::std::string::String, name: ::std::string::String, on: bool) -> ::std::result::Result<DefaultEdit, Self::Error> {
         let args = OAAuthorizationOperatorSetDefaultArguments { expected_revision, name, on };
         let arguments = service_encode(&args, service_check_oa_authorization_operator_set_default_arguments, enc_oa_authorization_operator_set_default_arguments, decode_oa_authorization_operator_set_default_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "SetDefault".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "SetDefault".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15890,11 +16293,11 @@ impl<T: FrameTransport> AuthorizationOperatorClient<T> {
 /// decided for One resources and All collections from one snapshot.
 /// authorization@1 decides exact action and resource strings; a program uses
 /// this service for typed selectors. The Go client type rights.Client serves
-/// both services: ResolveRights binds authorization@1 for Decide, DecideFor,
-/// DecideForAtLeastRevision, Require and ListActionDescriptions, and
-/// ResolveRightsSelector binds this service for ListPermissionDefinitions,
-/// ListPermissionBundles, CheckBatch, CheckBatchFor and
-/// CheckLegacyOperationFor. A method of the other service answers
+/// both services: ResolveRightsAuthorization binds authorization@1 for Decide,
+/// DecideFor, DecideForAtLeastRevision, Require and ListActionDescriptions, and
+/// ResolveRightsAuthorizationV2 binds this service for
+/// ListPermissionDefinitions, ListPermissionBundles, CheckBatch, CheckBatchFor
+/// and CheckLegacyOperationFor. A method of the other service answers
 /// unknown_method.
 pub trait SelectorAuthorization {
     type Error;
@@ -15946,9 +16349,8 @@ impl<T: FrameTransport> SelectorAuthorization for SelectorAuthorizationClient<T>
     fn list_permission_definitions(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<PermissionDefinitionPage, Self::Error> {
         let args = OASelectorAuthorizationListPermissionDefinitionsArguments { cursor, limit };
         let arguments = service_encode(&args, service_check_oa_selector_authorization_list_permission_definitions_arguments, enc_oa_selector_authorization_list_permission_definitions_arguments, decode_oa_selector_authorization_list_permission_definitions_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/authorization@2".into(), method: "ListPermissionDefinitions".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/authorization@2".into(), method: "ListPermissionDefinitions".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15970,9 +16372,8 @@ impl<T: FrameTransport> SelectorAuthorization for SelectorAuthorizationClient<T>
     fn list_permission_bundles(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<PermissionBundlePage, Self::Error> {
         let args = OASelectorAuthorizationListPermissionBundlesArguments { cursor, limit };
         let arguments = service_encode(&args, service_check_oa_selector_authorization_list_permission_bundles_arguments, enc_oa_selector_authorization_list_permission_bundles_arguments, decode_oa_selector_authorization_list_permission_bundles_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/authorization@2".into(), method: "ListPermissionBundles".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/authorization@2".into(), method: "ListPermissionBundles".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -15994,9 +16395,8 @@ impl<T: FrameTransport> SelectorAuthorization for SelectorAuthorizationClient<T>
     fn check_batch(&self, request: CheckBatchRequest) -> ::std::result::Result<BatchDecision, Self::Error> {
         let args = OASelectorAuthorizationCheckBatchArguments { request };
         let arguments = service_encode(&args, service_check_oa_selector_authorization_check_batch_arguments, enc_oa_selector_authorization_check_batch_arguments, decode_oa_selector_authorization_check_batch_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/authorization@2".into(), method: "CheckBatch".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/authorization@2".into(), method: "CheckBatch".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -16018,9 +16418,8 @@ impl<T: FrameTransport> SelectorAuthorization for SelectorAuthorizationClient<T>
     fn check_batch_for(&self, subject: Subject, request: CheckBatchRequest) -> ::std::result::Result<BatchDecision, Self::Error> {
         let args = OASelectorAuthorizationCheckBatchForArguments { subject, request };
         let arguments = service_encode(&args, service_check_oa_selector_authorization_check_batch_for_arguments, enc_oa_selector_authorization_check_batch_for_arguments, decode_oa_selector_authorization_check_batch_for_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/authorization@2".into(), method: "CheckBatchFor".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/authorization@2".into(), method: "CheckBatchFor".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -16042,9 +16441,8 @@ impl<T: FrameTransport> SelectorAuthorization for SelectorAuthorizationClient<T>
     fn check_legacy_operation_for(&self, subject: Subject, request: LegacyOperationRequest) -> ::std::result::Result<Decision, Self::Error> {
         let args = OASelectorAuthorizationCheckLegacyOperationForArguments { subject, request };
         let arguments = service_encode(&args, service_check_oa_selector_authorization_check_legacy_operation_for_arguments, enc_oa_selector_authorization_check_legacy_operation_for_arguments, decode_oa_selector_authorization_check_legacy_operation_for_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/authorization@2".into(), method: "CheckLegacyOperationFor".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/authorization@2".into(), method: "CheckLegacyOperationFor".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -16124,9 +16522,8 @@ impl<T: FrameTransport> SelectorAuthorizationOperator for SelectorAuthorizationO
     fn list_selector_rules(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<SelectorRulePage, Self::Error> {
         let args = OASelectorAuthorizationOperatorListSelectorRulesArguments { cursor, limit };
         let arguments = service_encode(&args, service_check_oa_selector_authorization_operator_list_selector_rules_arguments, enc_oa_selector_authorization_operator_list_selector_rules_arguments, decode_oa_selector_authorization_operator_list_selector_rules_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@2".into(), method: "ListSelectorRules".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@2".into(), method: "ListSelectorRules".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -16148,9 +16545,8 @@ impl<T: FrameTransport> SelectorAuthorizationOperator for SelectorAuthorizationO
     fn read_selector_rule(&self, subject: Subject, selection: PermissionSelection) -> ::std::result::Result<SelectorRuleRead, Self::Error> {
         let args = OASelectorAuthorizationOperatorReadSelectorRuleArguments { subject, selection };
         let arguments = service_encode(&args, service_check_oa_selector_authorization_operator_read_selector_rule_arguments, enc_oa_selector_authorization_operator_read_selector_rule_arguments, decode_oa_selector_authorization_operator_read_selector_rule_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@2".into(), method: "ReadSelectorRule".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@2".into(), method: "ReadSelectorRule".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -16172,9 +16568,8 @@ impl<T: FrameTransport> SelectorAuthorizationOperator for SelectorAuthorizationO
     fn set_selector_rule(&self, expected_revision: ::std::string::String, rule: SelectorRule, ttl_ms: i64, why: ::std::string::String) -> ::std::result::Result<SelectorEdit, Self::Error> {
         let args = OASelectorAuthorizationOperatorSetSelectorRuleArguments { expected_revision, rule, ttl_ms, why };
         let arguments = service_encode(&args, service_check_oa_selector_authorization_operator_set_selector_rule_arguments, enc_oa_selector_authorization_operator_set_selector_rule_arguments, decode_oa_selector_authorization_operator_set_selector_rule_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@2".into(), method: "SetSelectorRule".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@2".into(), method: "SetSelectorRule".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -16196,9 +16591,8 @@ impl<T: FrameTransport> SelectorAuthorizationOperator for SelectorAuthorizationO
     fn remove_selector_rule(&self, expected_revision: ::std::string::String, subject: Subject, selection: PermissionSelection) -> ::std::result::Result<SelectorEdit, Self::Error> {
         let args = OASelectorAuthorizationOperatorRemoveSelectorRuleArguments { expected_revision, subject, selection };
         let arguments = service_encode(&args, service_check_oa_selector_authorization_operator_remove_selector_rule_arguments, enc_oa_selector_authorization_operator_remove_selector_rule_arguments, decode_oa_selector_authorization_operator_remove_selector_rule_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@2".into(), method: "RemoveSelectorRule".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@2".into(), method: "RemoveSelectorRule".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -16220,9 +16614,8 @@ impl<T: FrameTransport> SelectorAuthorizationOperator for SelectorAuthorizationO
     fn apply_bundle(&self, expected_revision: ::std::string::String, subject: Subject, bundle_ref: ::std::string::String, selector: ResourceSelector, ttl_ms: i64, why: ::std::string::String) -> ::std::result::Result<SelectorEdit, Self::Error> {
         let args = OASelectorAuthorizationOperatorApplyBundleArguments { expected_revision, subject, bundle_ref, selector, ttl_ms, why };
         let arguments = service_encode(&args, service_check_oa_selector_authorization_operator_apply_bundle_arguments, enc_oa_selector_authorization_operator_apply_bundle_arguments, decode_oa_selector_authorization_operator_apply_bundle_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@2".into(), method: "ApplyBundle".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@2".into(), method: "ApplyBundle".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -16244,9 +16637,8 @@ impl<T: FrameTransport> SelectorAuthorizationOperator for SelectorAuthorizationO
     fn remove_bundle(&self, expected_revision: ::std::string::String, subject: Subject, origin_id: ::std::string::String) -> ::std::result::Result<SelectorEdit, Self::Error> {
         let args = OASelectorAuthorizationOperatorRemoveBundleArguments { expected_revision, subject, origin_id };
         let arguments = service_encode(&args, service_check_oa_selector_authorization_operator_remove_bundle_arguments, enc_oa_selector_authorization_operator_remove_bundle_arguments, decode_oa_selector_authorization_operator_remove_bundle_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@2".into(), method: "RemoveBundle".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@2".into(), method: "RemoveBundle".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -16268,9 +16660,8 @@ impl<T: FrameTransport> SelectorAuthorizationOperator for SelectorAuthorizationO
     fn apply_permission_allow(&self, expected_revision: ::std::string::String, question_id: ::std::string::String) -> ::std::result::Result<SelectorEdit, Self::Error> {
         let args = OASelectorAuthorizationOperatorApplyPermissionAllowArguments { expected_revision, question_id };
         let arguments = service_encode(&args, service_check_oa_selector_authorization_operator_apply_permission_allow_arguments, enc_oa_selector_authorization_operator_apply_permission_allow_arguments, decode_oa_selector_authorization_operator_apply_permission_allow_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@2".into(), method: "ApplyPermissionAllow".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@2".into(), method: "ApplyPermissionAllow".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -16292,9 +16683,8 @@ impl<T: FrameTransport> SelectorAuthorizationOperator for SelectorAuthorizationO
     fn undo_permission_effect(&self, expected_revision: ::std::string::String, question_id: ::std::string::String) -> ::std::result::Result<SelectorEdit, Self::Error> {
         let args = OASelectorAuthorizationOperatorUndoPermissionEffectArguments { expected_revision, question_id };
         let arguments = service_encode(&args, service_check_oa_selector_authorization_operator_undo_permission_effect_arguments, enc_oa_selector_authorization_operator_undo_permission_effect_arguments, decode_oa_selector_authorization_operator_undo_permission_effect_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@2".into(), method: "UndoPermissionEffect".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@2".into(), method: "UndoPermissionEffect".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -17617,6 +18007,120 @@ pub fn encode_default_page_document(v: &DefaultPage) -> ::std::result::Result<::
 
 pub fn decode_default_page_document(data: &[u8]) -> ::std::result::Result<DefaultPage, Refusal> {
     let (v, n) = decode_default_page_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
+fn named_encode_compiled_default(v: &CompiledDefault, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_compiled_default(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_compiled_default_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(CompiledDefault, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_compiled_default(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_compiled_default(v: &CompiledDefault, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_compiled_default(v, depth)?;
+    decode_compiled_default_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_compiled_default_at(v: &CompiledDefault, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_compiled_default(v, depth)?;
+    decode_compiled_default_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_compiled_default_document(v: &CompiledDefault) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_compiled_default_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_compiled_default_document(data: &[u8]) -> ::std::result::Result<CompiledDefault, Refusal> {
+    let (v, n) = decode_compiled_default_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
+fn named_encode_compiled_default_page(v: &CompiledDefaultPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_compiled_default_page(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_compiled_default_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(CompiledDefaultPage, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_compiled_default_page(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_compiled_default_page(v: &CompiledDefaultPage, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_compiled_default_page(v, depth)?;
+    decode_compiled_default_page_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_compiled_default_page_at(v: &CompiledDefaultPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_compiled_default_page(v, depth)?;
+    decode_compiled_default_page_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_compiled_default_page_document(v: &CompiledDefaultPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_compiled_default_page_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_compiled_default_page_document(data: &[u8]) -> ::std::result::Result<CompiledDefaultPage, Refusal> {
+    let (v, n) = decode_compiled_default_page_at(data, 0, DEPTH_LIMIT)?;
     let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
     r.skip_ws();
     if r.pos != data.len() {
@@ -19270,6 +19774,30 @@ pub mod internal {
 
     pub fn encode_default_page_at(v: &super::DefaultPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
         super::encode_default_page_at(v, depth)
+    }
+
+    pub fn decode_compiled_default_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::CompiledDefault, usize), super::Refusal> {
+        super::decode_compiled_default_at(data, depth, limit)
+    }
+
+    pub fn check_compiled_default(v: &super::CompiledDefault, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_compiled_default(v, depth, limit)
+    }
+
+    pub fn encode_compiled_default_at(v: &super::CompiledDefault, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_compiled_default_at(v, depth)
+    }
+
+    pub fn decode_compiled_default_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::CompiledDefaultPage, usize), super::Refusal> {
+        super::decode_compiled_default_page_at(data, depth, limit)
+    }
+
+    pub fn check_compiled_default_page(v: &super::CompiledDefaultPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_compiled_default_page(v, depth, limit)
+    }
+
+    pub fn encode_compiled_default_page_at(v: &super::CompiledDefaultPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_compiled_default_page_at(v, depth)
     }
 
     pub fn decode_default_edit_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::DefaultEdit, usize), super::Refusal> {

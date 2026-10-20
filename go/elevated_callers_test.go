@@ -12,7 +12,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 var elevatedEndpoints atomic.Int64
@@ -60,7 +60,7 @@ func boundTestPeer(t *testing.T) (*identity.Peer, wire.Subject) {
 	if a.err != nil {
 		t.Fatal(a.err)
 	}
-	s, err := client.SubjectFromPeer(a.peer)
+	s, err := enforce.SubjectFromPeer(a.peer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,6 +183,70 @@ func TestEveryActionDefaultShape(t *testing.T) {
 	} {
 		if err := p.ConfigureDefaults("acct", []AccountDefault{bad}, nil); err == nil {
 			t.Fatal("accepted", bad)
+		}
+	}
+}
+
+// Architect ruling 40 addendum (2026-11-24), point 1: the elevated-callers
+// default no longer covers model use (abstraction.inference/complete) for a
+// script host, read from the configured exclusion; an elevated script host
+// gets not_granted there, which asks ruling 40's person-only question. The
+// same script host keeps the default for every other action, and an
+// elevated program that is no script host keeps it for model use too.
+func TestElevatedCallersDefaultLeavesScriptHostModelUseToThePerson(t *testing.T) {
+	peer, s := boundTestPeer(t)
+	classify := func(*identity.Peer) bool { return true }
+	bound := WithBoundPeer(t.Context(), peer)
+	for _, scripted := range []bool{true, false} {
+		p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), defaultSeed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		excluded := func(wire.Subject) bool { return scripted }
+		if err := p.ConfigureDefaults(s.Account, append(testAccountDefaults(), ElevatedCallersDefault(classify)), excluded); err != nil {
+			t.Fatal(err)
+		}
+		for _, action := range []string{modelUseAction, decisionAction} {
+			if err := p.RegisterAction(action); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := wire.DecisionOutcomePermitted
+		if scripted {
+			want = wire.DecisionOutcomeNotGranted
+		}
+		if got := p.DecideContext(bound, s, modelUseAction, "host:lmstudio").Outcome; got != want {
+			t.Fatalf("script host %t: elevated model use reads %s, want %s", scripted, got, want)
+		}
+		if got := p.DecideContext(bound, s, decisionAction, "anything").Outcome; got != wire.DecisionOutcomePermitted {
+			t.Fatalf("script host %t: elevated %s reads %s", scripted, decisionAction, got)
+		}
+		// Typed targets read the default once per action: model use first,
+		// then another action in the same snapshot.
+		f, _, err := p.readDecisionContext(bound)
+		if err != nil {
+			t.Fatal(err)
+		}
+		typed := everyActionTyped{p: p, ctx: bound, f: f, s: s}
+		for _, c := range []struct {
+			action string
+			want   wire.DecisionOutcome
+		}{{modelUseAction, want}, {decisionAction, wire.DecisionOutcomePermitted}, {modelUseAction, want}} {
+			if got := typed.apply(c.action, wire.DecisionOutcomeNotGranted); got != c.want {
+				t.Fatalf("script host %t: a typed %s target reads %s, want %s", scripted, c.action, got, c.want)
+			}
+		}
+		if scripted {
+			explained := p.ExplainForContext(bound, s, modelUseAction, "host:lmstudio")
+			if explained.Outcome != wire.DecisionOutcomeNotGranted || explained.DefaultName == DefaultElevatedCallers {
+				t.Fatalf("elevated script host model use is explained as %+v", explained)
+			}
+			if err := p.Set(s, modelUseAction, "host:lmstudio", true); err != nil {
+				t.Fatal(err)
+			}
+			if got := p.DecideContext(bound, s, modelUseAction, "host:lmstudio").Outcome; got != wire.DecisionOutcomePermitted {
+				t.Fatalf("the person's Allow for an elevated script host reads %s", got)
+			}
 		}
 	}
 }

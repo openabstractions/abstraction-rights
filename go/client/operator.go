@@ -18,13 +18,9 @@ import (
 type PolicyRule = wire.PolicyRule
 type Operator struct{ transport listen.FrameClient }
 
-func NewOperator(endpoint string) *Operator {
-	return NewOperatorWithTransport(listen.FrameClient{Endpoint: endpoint})
-}
-
 // NewOperatorWithTransport retains the caller's endpoint, server trust and waiting limits.
 func NewOperatorWithTransport(transport listen.FrameClient) *Operator {
-	return &Operator{transport: transport.WithDefaults(5*time.Second, 1<<20)}
+	return &Operator{transport: transport.WithDefaults(0, 1<<20)}
 }
 func boundedOperatorString(s string, max int) bool {
 	return len(s) > 0 && len(s) <= max && utf8.ValidString(s) && strings.IndexFunc(s, unicode.IsControl) < 0
@@ -33,14 +29,21 @@ func validPolicyRule(r PolicyRule) bool {
 	return validTargetSubject(r.Subject) && boundedOperatorString(r.Action, 128) && boundedOperatorString(r.Resource, 1024)
 }
 
+// validTargetSubject accepts the subject a rule is about: a program, a remote
+// program, a box, box:<app>/<workspace> or box:<app> for every box of the
+// app (rights RIGHTS-B1), or a signed application's publisher subject
+// (RIGHTS-A8). An actor stays validSubject's.
 func validTargetSubject(s Subject) bool {
-	return boundedOperatorString(s.Account, 128) && boundedOperatorString(s.Program, 4096) && (identity.ValidSubjectProgram(s.Program) || remote.ValidSubjectProgram(s.Program))
+	return boundedOperatorString(s.Account, 128) && boundedOperatorString(s.Program, 4096) &&
+		(identity.ValidSubjectProgram(s.Program) || remote.ValidSubjectProgram(s.Program) || identity.ValidBoxSubject(s.Program) ||
+			identity.ValidPublisherSubject(s.Program))
 }
 
 // normalizeOperatorSubject uses the same program spelling as the decision
 // policy before sending a rule and checking the rule returned by the service.
 func normalizeOperatorSubject(s Subject) Subject {
-	if strings.HasPrefix(s.Program, remote.SubjectPrefix) {
+	if strings.HasPrefix(s.Program, remote.SubjectPrefix) || strings.HasPrefix(s.Program, identity.BoxSubjectPrefix) ||
+		strings.HasPrefix(s.Program, identity.PublisherSubjectPrefix) {
 		return s
 	}
 	s.Program = identity.NormalizeSubjectProgram(s.Program)
@@ -50,6 +53,12 @@ func normalizeOperatorSubject(s Subject) Subject {
 func samePolicyProgram(a, b string) bool {
 	if strings.HasPrefix(a, remote.SubjectPrefix) || strings.HasPrefix(b, remote.SubjectPrefix) {
 		return remote.ValidSubjectProgram(a) && remote.ValidSubjectProgram(b) && a == b
+	}
+	if strings.HasPrefix(a, identity.BoxSubjectPrefix) || strings.HasPrefix(b, identity.BoxSubjectPrefix) {
+		return identity.ValidBoxSubject(a) && a == b
+	}
+	if strings.HasPrefix(a, identity.PublisherSubjectPrefix) || strings.HasPrefix(b, identity.PublisherSubjectPrefix) {
+		return identity.ValidPublisherSubject(a) && a == b
 	}
 	return identity.SameSubjectProgram(a, b)
 }
@@ -350,7 +359,7 @@ func (c *Operator) ExplainForContext(ctx context.Context, subject Subject, actio
 	if err != nil {
 		return wire.DecisionExplanation{}, err
 	}
-	if !Evaluated(got.Outcome) {
+	if !evaluated(got.Outcome) {
 		if got.PolicyRevision != "" || got.Source != nil || got.DefaultName != "" {
 			return wire.DecisionExplanation{}, errors.New("rights: malformed explanation refusal")
 		}
@@ -388,6 +397,27 @@ func (c *Operator) ListDefaultsContext(ctx context.Context) (wire.DefaultPage, e
 	for i, d := range page.Defaults {
 		if !validAccountDefault(d) || i > 0 && page.Defaults[i-1].Name >= d.Name {
 			return wire.DefaultPage{}, errors.New("rights: invalid account default")
+		}
+	}
+	return page, nil
+}
+
+// ListCompiledDefaultsContext reads which compiled defaults this engine
+// supports. An earlier runtime returns unknown_method.
+func (c *Operator) ListCompiledDefaultsContext(ctx context.Context) (wire.CompiledDefaultPage, error) {
+	if err := ctx.Err(); err != nil {
+		return wire.CompiledDefaultPage{}, err
+	}
+	page, err := wire.NewAuthorizationOperatorClient(c.transport.WithContext(ctx)).ListCompiledDefaults()
+	if err != nil {
+		return wire.CompiledDefaultPage{}, err
+	}
+	if page.Outcome != wire.PolicyPageOutcomePage && len(page.Defaults) != 0 {
+		return wire.CompiledDefaultPage{}, errors.New("rights: malformed compiled defaults refusal")
+	}
+	for i, item := range page.Defaults {
+		if !validActionName(item.Action) || i > 0 && page.Defaults[i-1].Name >= item.Name {
+			return wire.CompiledDefaultPage{}, errors.New("rights: invalid compiled default")
 		}
 	}
 	return page, nil

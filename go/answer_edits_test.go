@@ -147,7 +147,7 @@ func TestLegacyGrantWithoutQuestionIDCannotBeTargetedByUndo(t *testing.T) {
 	if err := json.Unmarshal(data, &old); err != nil {
 		t.Fatal(err)
 	}
-	old.Profile = previousDecisionProfile
+	old.Profile, old.AuditHead = previousDecisionProfile, nil
 	data, err = json.Marshal(old)
 	if err != nil {
 		t.Fatal(err)

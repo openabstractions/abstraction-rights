@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -10,6 +12,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace abstraction { namespace ipc { namespace detail { struct GeneratedFrameCall; } } }
 
 namespace abstraction::rights::api {
 
@@ -594,13 +598,14 @@ inline constexpr bool operator!=(std::string_view name, BatchCheckOutcome value)
 
 inline const std::vector<std::string> kBatchCheckOutcomeNames = {"checked", "conflict", "invalid", "forbidden", "unavailable"};
 
-inline const std::vector<std::string> kServiceErrorCodeNames = {"handler_error", "invalid_result", "unknown_version", "unknown_service", "unknown_method", "wrong_mode"};
+inline const std::vector<std::string> kServiceErrorCodeNames = {"handler_error", "invalid_result", "unknown_version", "unknown_service", "unknown_method", "wrong_mode", "internal"};
 inline constexpr std::string_view kServiceErrorCodeHandlerError = "handler_error";
 inline constexpr std::string_view kServiceErrorCodeInvalidResult = "invalid_result";
 inline constexpr std::string_view kServiceErrorCodeUnknownVersion = "unknown_version";
 inline constexpr std::string_view kServiceErrorCodeUnknownService = "unknown_service";
 inline constexpr std::string_view kServiceErrorCodeUnknownMethod = "unknown_method";
 inline constexpr std::string_view kServiceErrorCodeWrongMode = "wrong_mode";
+inline constexpr std::string_view kServiceErrorCodeInternal = "internal";
 
 enum class EndpointServiceReadiness : std::int32_t {
     Ready = 1,
@@ -785,6 +790,8 @@ inline const std::vector<std::string> kKnownRights = {"awake"};
 
 inline const std::vector<std::string> kRefusalCodes = {"internal", "invalid_request", "caller_refused", "unknown_operation", "not_administrator", "pending", "denied", "denied_permanently", "unsupported_hold", "platform_refused", "unknown_app", "unknown_right", "not_granted", "bad_secret", "bad_token"};
 
+inline constexpr std::string_view kLegacyExactResourceProfile{"abstraction.rights/legacy-exact-string@1", 40};
+
 inline const std::vector<std::string> kResourceActions = {"abstraction.storage/content.read", "abstraction.storage/content.write", "abstraction.job/acceptance.submit", "abstraction.job/acceptance.cancel", "abstraction.config/user.replace", "abstraction.logging/history.read", "abstraction.model/lookup", "abstraction.router/inventory.read", "abstraction.router/route", "abstraction.storage/content.observe", "abstraction.storage/content.remove"};
 
 // Deprecated native token-service request descriptor. Removal is scheduled for
@@ -847,8 +854,11 @@ struct ResponseMetadata {
 
 // [Subject](https://openabstractions.github.io/reference.html#concept-rights.subject):
 // Receiving policy account and program target. Native programs use the shared
-// absolute-path/MSIX grammar; the distinct remote kind is remote:<64 lowercase
-// hex leaf-SPKI-SHA256> from the shared live-pin mapping. Remote targets match
+// absolute-path/MSIX grammar; a signed application's rules name
+// publisher:<publisher>/<product> (RIGHTS-A8), which a decision uses for a
+// caller whose bound code proves that publisher and which never acts as native
+// authority; the distinct remote kind is remote:<64 lowercase hex
+// leaf-SPKI-SHA256> from the shared live-pin mapping. Remote targets match
 // exact account/token/action/resource only, with no defaults, wildcard
 // selectors or native operator authority. This serialized subject is an
 // assertion by an explicitly authorized native enforcement point, contains no
@@ -1128,6 +1138,22 @@ struct DefaultPage {
     PolicyPageOutcome outcome{};
     std::string revision;
     std::vector<AccountDefault> defaults;
+};
+
+// One default compiled into the answering rights engine. The name identifies
+// the policy, the action and resource name its target form, and every decision
+// supplies its own proof. A compiled default has no switch.
+struct CompiledDefault {
+    std::string name;
+    std::string action;
+    std::string resource;
+};
+
+// The answering engine's compiled defaults, sorted by name. A page may be
+// empty. Refusals carry no defaults.
+struct CompiledDefaultPage {
+    PolicyPageOutcome outcome{};
+    std::vector<CompiledDefault> defaults;
 };
 
 // applied and conflict carry the revision and the named default's current state
@@ -1713,6 +1739,9 @@ struct OAAuthorizationOperatorExplainForArguments {
     std::string resource;
 };
 
+struct OAAuthorizationOperatorListCompiledDefaultsArguments {
+};
+
 struct OAAuthorizationOperatorListDefaultsArguments {
 };
 
@@ -1812,6 +1841,7 @@ struct OAServiceFrame {
     std::string service;
     std::string method;
     Raw arguments;
+    std::optional<std::int64_t> timeout_ms;
 };
 
 struct OAServiceReply {
@@ -1897,6 +1927,10 @@ struct OAAuthorizationOperatorRetireActionResult {
 
 struct OAAuthorizationOperatorExplainForResult {
     DecisionExplanation value;
+};
+
+struct OAAuthorizationOperatorListCompiledDefaultsResult {
+    CompiledDefaultPage value;
 };
 
 struct OAAuthorizationOperatorListDefaultsResult {
@@ -1993,6 +2027,8 @@ inline void enc_description_edit(std::string&, const DescriptionEdit&, int);
 inline void enc_description_page(std::string&, const DescriptionPage&, int);
 inline void enc_account_default(std::string&, const AccountDefault&, int);
 inline void enc_default_page(std::string&, const DefaultPage&, int);
+inline void enc_compiled_default(std::string&, const CompiledDefault&, int);
+inline void enc_compiled_default_page(std::string&, const CompiledDefaultPage&, int);
 inline void enc_default_edit(std::string&, const DefaultEdit&, int);
 inline void enc_decision_explanation(std::string&, const DecisionExplanation&, int);
 inline void enc_policy_change(std::string&, const PolicyChange&, int);
@@ -2040,6 +2076,7 @@ inline void enc_oa_authorization_operator_read_rule_arguments(std::string&, cons
 inline void enc_oa_authorization_operator_register_action_arguments(std::string&, const OAAuthorizationOperatorRegisterActionArguments&, int);
 inline void enc_oa_authorization_operator_retire_action_arguments(std::string&, const OAAuthorizationOperatorRetireActionArguments&, int);
 inline void enc_oa_authorization_operator_explain_for_arguments(std::string&, const OAAuthorizationOperatorExplainForArguments&, int);
+inline void enc_oa_authorization_operator_list_compiled_defaults_arguments(std::string&, const OAAuthorizationOperatorListCompiledDefaultsArguments&, int);
 inline void enc_oa_authorization_operator_list_defaults_arguments(std::string&, const OAAuthorizationOperatorListDefaultsArguments&, int);
 inline void enc_oa_authorization_operator_request_change_arguments(std::string&, const OAAuthorizationOperatorRequestChangeArguments&, int);
 inline void enc_oa_authorization_operator_observe_change_request_arguments(std::string&, const OAAuthorizationOperatorObserveChangeRequestArguments&, int);
@@ -2079,6 +2116,7 @@ inline void enc_oa_authorization_operator_read_rule_result(std::string&, const O
 inline void enc_oa_authorization_operator_register_action_result(std::string&, const OAAuthorizationOperatorRegisterActionResult&, int);
 inline void enc_oa_authorization_operator_retire_action_result(std::string&, const OAAuthorizationOperatorRetireActionResult&, int);
 inline void enc_oa_authorization_operator_explain_for_result(std::string&, const OAAuthorizationOperatorExplainForResult&, int);
+inline void enc_oa_authorization_operator_list_compiled_defaults_result(std::string&, const OAAuthorizationOperatorListCompiledDefaultsResult&, int);
 inline void enc_oa_authorization_operator_list_defaults_result(std::string&, const OAAuthorizationOperatorListDefaultsResult&, int);
 inline void enc_oa_authorization_operator_request_change_result(std::string&, const OAAuthorizationOperatorRequestChangeResult&, int);
 inline void enc_oa_authorization_operator_observe_change_request_result(std::string&, const OAAuthorizationOperatorObserveChangeRequestResult&, int);
@@ -2981,6 +3019,56 @@ inline void enc_default_page(std::string& out, const DefaultPage& v, int depth) 
     esc(out, "defaults");
     out += ": ";
     enc_list<AccountDefault>(out, v.defaults, depth + 1, enc_account_default);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_compiled_default(std::string& out, const CompiledDefault& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.name.size()); n < 1ULL || n > 64ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.name.size(); ++i) { const auto c = static_cast<unsigned char>(v.name[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.name.size() && static_cast<unsigned char>(v.name[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (const auto n = static_cast<std::uint64_t>(v.action.size()); n < 1ULL || n > 128ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.action.size(); ++i) { const auto c = static_cast<unsigned char>(v.action[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.action.size() && static_cast<unsigned char>(v.action[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (const auto n = static_cast<std::uint64_t>(v.resource.size()); n < 1ULL || n > 1024ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.resource.size(); ++i) { const auto c = static_cast<unsigned char>(v.resource[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.resource.size() && static_cast<unsigned char>(v.resource[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "name");
+    out += ": ";
+    esc(out, v.name);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "action");
+    out += ": ";
+    esc(out, v.action);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "resource");
+    out += ": ";
+    esc(out, v.resource);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_compiled_default_page(std::string& out, const CompiledDefaultPage& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.defaults.size()); n > 32ULL) throw Refusal("bad_value",0);
+    if (wire_name(v.outcome).empty()) throw Refusal("bad_enum", 0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out += ": ";
+    esc(out, std::string(wire_name(v.outcome)));
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "defaults");
+    out += ": ";
+    enc_list<CompiledDefault>(out, v.defaults, depth + 1, enc_compiled_default);
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -4496,6 +4584,13 @@ inline void enc_oa_authorization_operator_explain_for_arguments(std::string& out
     out += '}';
 }
 
+inline void enc_oa_authorization_operator_list_compiled_defaults_arguments(std::string& out, const OAAuthorizationOperatorListCompiledDefaultsArguments& v, int depth) {
+    (void)v;
+    (void)depth;
+    out += '{';
+    out += '}';
+}
+
 inline void enc_oa_authorization_operator_list_defaults_arguments(std::string& out, const OAAuthorizationOperatorListDefaultsArguments& v, int depth) {
     (void)v;
     (void)depth;
@@ -4875,6 +4970,14 @@ inline void enc_oa_service_frame(std::string& out, const OAServiceFrame& v, int 
     esc(out, "arguments");
     out += ": ";
     out += v.arguments;
+    if (v.timeout_ms.has_value()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "timeout_ms");
+        out += ": ";
+        num(out, *v.timeout_ms);
+    }
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -5145,6 +5248,18 @@ inline void enc_oa_authorization_operator_explain_for_result(std::string& out, c
     esc(out, "value");
     out += ": ";
     enc_decision_explanation(out, v.value, depth + 1);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_authorization_operator_list_compiled_defaults_result(std::string& out, const OAAuthorizationOperatorListCompiledDefaultsResult& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "value");
+    out += ": ";
+    enc_compiled_default_page(out, v.value, depth + 1);
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -5838,6 +5953,8 @@ inline DescriptionEdit decode_description_edit(Reader& r);
 inline DescriptionPage decode_description_page(Reader& r);
 inline AccountDefault decode_account_default(Reader& r);
 inline DefaultPage decode_default_page(Reader& r);
+inline CompiledDefault decode_compiled_default(Reader& r);
+inline CompiledDefaultPage decode_compiled_default_page(Reader& r);
 inline DefaultEdit decode_default_edit(Reader& r);
 inline DecisionExplanation decode_decision_explanation(Reader& r);
 inline PolicyChange decode_policy_change(Reader& r);
@@ -5885,6 +6002,7 @@ inline OAAuthorizationOperatorReadRuleArguments decode_oa_authorization_operator
 inline OAAuthorizationOperatorRegisterActionArguments decode_oa_authorization_operator_register_action_arguments(Reader& r);
 inline OAAuthorizationOperatorRetireActionArguments decode_oa_authorization_operator_retire_action_arguments(Reader& r);
 inline OAAuthorizationOperatorExplainForArguments decode_oa_authorization_operator_explain_for_arguments(Reader& r);
+inline OAAuthorizationOperatorListCompiledDefaultsArguments decode_oa_authorization_operator_list_compiled_defaults_arguments(Reader& r);
 inline OAAuthorizationOperatorListDefaultsArguments decode_oa_authorization_operator_list_defaults_arguments(Reader& r);
 inline OAAuthorizationOperatorRequestChangeArguments decode_oa_authorization_operator_request_change_arguments(Reader& r);
 inline OAAuthorizationOperatorObserveChangeRequestArguments decode_oa_authorization_operator_observe_change_request_arguments(Reader& r);
@@ -5924,6 +6042,7 @@ inline OAAuthorizationOperatorReadRuleResult decode_oa_authorization_operator_re
 inline OAAuthorizationOperatorRegisterActionResult decode_oa_authorization_operator_register_action_result(Reader& r);
 inline OAAuthorizationOperatorRetireActionResult decode_oa_authorization_operator_retire_action_result(Reader& r);
 inline OAAuthorizationOperatorExplainForResult decode_oa_authorization_operator_explain_for_result(Reader& r);
+inline OAAuthorizationOperatorListCompiledDefaultsResult decode_oa_authorization_operator_list_compiled_defaults_result(Reader& r);
 inline OAAuthorizationOperatorListDefaultsResult decode_oa_authorization_operator_list_defaults_result(Reader& r);
 inline OAAuthorizationOperatorRequestChangeResult decode_oa_authorization_operator_request_change_result(Reader& r);
 inline OAAuthorizationOperatorObserveChangeRequestResult decode_oa_authorization_operator_observe_change_request_result(Reader& r);
@@ -7173,6 +7292,105 @@ inline DefaultPage decode_default_page(Reader& r) {
     ++r.pos;
     --r.depth;
     if ((seen & 7u) != 7u) r.refuse("missing_field");
+    if (wire_outcome) {
+        const auto parsed = parse_policy_page_outcome(*wire_outcome);
+        if (!parsed) r.refuse("bad_enum");
+        v.outcome = *parsed;
+    }
+    return v;
+}
+
+inline CompiledDefault decode_compiled_default(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    CompiledDefault v;
+    std::map<std::string, bool> unknown_keys;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "name") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.name = r.str();
+            } else if (key == "action") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.action = r.str();
+            } else if (key == "resource") {
+                if (seen & 4u) r.refuse("duplicate_field");
+                seen |= 4u;
+                v.resource = r.str();
+            } else {
+                if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
+                r.skip_value();
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 7u) != 7u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.name.size()); n < 1ULL || n > 64ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.name.size(); ++i) { const auto c = static_cast<unsigned char>(v.name[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.name.size() && static_cast<unsigned char>(v.name[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (const auto n = static_cast<std::uint64_t>(v.action.size()); n < 1ULL || n > 128ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.action.size(); ++i) { const auto c = static_cast<unsigned char>(v.action[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.action.size() && static_cast<unsigned char>(v.action[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (const auto n = static_cast<std::uint64_t>(v.resource.size()); n < 1ULL || n > 1024ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.resource.size(); ++i) { const auto c = static_cast<unsigned char>(v.resource[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.resource.size() && static_cast<unsigned char>(v.resource[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    return v;
+}
+
+inline CompiledDefaultPage decode_compiled_default_page(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    CompiledDefaultPage v;
+    std::map<std::string, bool> unknown_keys;
+    std::optional<std::string> wire_outcome;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "outcome") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                wire_outcome = r.str();
+            } else if (key == "defaults") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.defaults = decode_list<CompiledDefault>(r, decode_compiled_default);
+            } else {
+                if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
+                r.skip_value();
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 3u) != 3u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.defaults.size()); n > 32ULL) r.refuse("bad_value");
     if (wire_outcome) {
         const auto parsed = parse_policy_page_outcome(*wire_outcome);
         if (!parsed) r.refuse("bad_enum");
@@ -9560,6 +9778,36 @@ inline OAAuthorizationOperatorExplainForArguments decode_oa_authorization_operat
     return v;
 }
 
+inline OAAuthorizationOperatorListCompiledDefaultsArguments decode_oa_authorization_operator_list_compiled_defaults_arguments(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAAuthorizationOperatorListCompiledDefaultsArguments v;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (false) {
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    return v;
+}
+
 inline OAAuthorizationOperatorListDefaultsArguments decode_oa_authorization_operator_list_defaults_arguments(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
     r.enter();
@@ -10312,6 +10560,10 @@ inline OAServiceFrame decode_oa_service_frame(Reader& r) {
                 if (seen & 8u) r.refuse("duplicate_field");
                 seen |= 8u;
                 v.arguments = r.raw_value();
+            } else if (key == "timeout_ms") {
+                if (seen & 16u) r.refuse("duplicate_field");
+                seen |= 16u;
+                v.timeout_ms = r.integer(INT64_MIN, INT64_MAX);
             } else {
                 r.refuse("unknown_field");
             }
@@ -11047,6 +11299,41 @@ inline OAAuthorizationOperatorExplainForResult decode_oa_authorization_operator_
     return v;
 }
 
+inline OAAuthorizationOperatorListCompiledDefaultsResult decode_oa_authorization_operator_list_compiled_defaults_result(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAAuthorizationOperatorListCompiledDefaultsResult v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "value") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.value = decode_compiled_default_page(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
 inline OAAuthorizationOperatorListDefaultsResult decode_oa_authorization_operator_list_defaults_result(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
     r.enter();
@@ -11696,7 +11983,8 @@ inline std::vector<std::uint8_t> decode_binary(const std::string& text){
   }
   out.push_back(static_cast<std::uint8_t>(v>>16));if(pad<2)out.push_back(static_cast<std::uint8_t>(v>>8));if(!pad)out.push_back(static_cast<std::uint8_t>(v));
  }
- if(encode_binary(out)!=text)refuse("bad_binary");return out;
+ if(encode_binary(out)!=text)refuse("bad_binary");
+ return out;
 }
 
 }  // namespace detail
@@ -12062,6 +12350,36 @@ template <> inline DefaultPage from_json<DefaultPage>(std::string_view data) {
     detail::Reader r{data};
     r.skip_ws();
     DefaultPage v = detail::decode_default_page(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
+inline std::string to_json(const CompiledDefault& v) {
+    std::string out;
+    detail::enc_compiled_default(out, v, 0);
+    return out;
+}
+
+template <> inline CompiledDefault from_json<CompiledDefault>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    CompiledDefault v = detail::decode_compiled_default(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
+inline std::string to_json(const CompiledDefaultPage& v) {
+    std::string out;
+    detail::enc_compiled_default_page(out, v, 0);
+    return out;
+}
+
+template <> inline CompiledDefaultPage from_json<CompiledDefaultPage>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    CompiledDefaultPage v = detail::decode_compiled_default_page(r);
     r.skip_ws();
     if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
     return v;
@@ -12524,16 +12842,54 @@ inline std::string service_name(std::string_view frame){return detail::service_p
 struct FrameExchanger{virtual ~FrameExchanger()=default;virtual std::string exchange_frame(std::string_view frame)=0;};
 struct ServiceError:std::runtime_error{std::string code,message;ServiceError(std::string c,std::string m):std::runtime_error(m.empty()?c:m),code(c),message(m){}};
 namespace detail {
+struct ServiceRetime {
+ OAServiceFrame& request;
+ void operator()(std::uint32_t remaining_ms,std::string& rebuilt) const {
+  request.timeout_ms=remaining_ms;
+  rebuilt.clear();
+  enc_oa_service_frame(rebuilt,request,0);
+  service_payload(rebuilt);
+ }
+};
+template<class Transport,class Access=::abstraction::ipc::detail::GeneratedFrameCall>
+auto exchange_service_frame(Transport& transport,std::string_view frame,OAServiceFrame& request,int)
+ -> decltype(Access::exchange(transport,frame,ServiceRetime{request})) {
+ return Access::exchange(transport,frame,ServiceRetime{request});
+}
+template<class Transport>
+decltype(auto) exchange_service_frame(Transport& transport,std::string_view frame,OAServiceFrame&,long) {
+ return transport.exchange_frame(frame);
+}
 inline Raw service_response(std::string_view frame,std::string_view service,std::string_view method){
  Reader r{frame};r.skip_ws();auto v=decode_oa_service_reply(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");if(v.version!=1)throw DispatchError("unknown_version");if(v.service!=service||v.method!=method)throw DispatchError("mismatched_response");
  if(!v.ok){Reader e{v.payload};e.depth=1;e.skip_ws();auto error=decode_oa_service_error(e);e.skip_ws();if(e.pos!=e.buf.size())e.refuse("trailing_bytes");if(error.code.empty())throw DispatchError("invalid_error");throw ServiceError(error.code,error.message);}return v.payload;
 }
 inline std::string service_reply(const OAServiceFrame& request,const Raw& payload,const ServiceError* error=nullptr){
  OAServiceReply reply;reply.version=1;reply.service=request.service;reply.method=request.method;reply.ok=error==nullptr;reply.payload=payload;
- if(error){OAServiceError e;e.code=error->code.empty()?"handler_error":error->code;e.message=error->message;reply.payload.clear();enc_oa_service_error(reply.payload,e,1);}
+ if(error){OAServiceError e;e.code=error->code.empty()?"internal":error->code;e.message=error->code.empty()?"handler failed":error->message;reply.payload.clear();enc_oa_service_error(reply.payload,e,1);}
  std::string frame;enc_oa_service_reply(frame,reply,0);Reader r{frame};r.skip_ws();decode_oa_service_reply(r);return frame;
 }
 }  // namespace detail
+// The context a handler call runs under (abstraction-ipc IPC-A1, IPC-D5):
+// the caller's remaining time the frame carried as timeout_ms, and a flag the
+// receiver sets when the caller's connection closes. A handler reads it
+// through call_context() and stops its work once done().
+struct CallContext{
+ std::optional<std::chrono::steady_clock::time_point> deadline;
+ const std::atomic<bool>* closed=nullptr;
+ // Time left before the deadline, never below zero; none without one.
+ std::optional<std::chrono::milliseconds> remaining()const{if(!deadline)return std::nullopt;auto left=std::chrono::duration_cast<std::chrono::milliseconds>(*deadline-std::chrono::steady_clock::now());return left.count()<0?std::chrono::milliseconds(0):left;}
+ // Whether the caller's deadline passed or its connection closed.
+ bool done()const{if(closed&&closed->load())return true;return deadline&&std::chrono::steady_clock::now()>=*deadline;}
+};
+namespace detail {
+inline thread_local const CallContext* current_call=nullptr;
+struct CallScope{const CallContext* prior;explicit CallScope(const CallContext* c):prior(current_call){current_call=c;}~CallScope(){current_call=prior;}CallScope(const CallScope&)=delete;CallScope& operator=(const CallScope&)=delete;};
+inline CallContext call_context_of(const OAServiceFrame& v,const std::atomic<bool>* closed){CallContext c;c.closed=closed;if(v.timeout_ms&&*v.timeout_ms<=std::int64_t(86400000)*36500){auto ms=*v.timeout_ms<0?0:*v.timeout_ms;c.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(ms);}return c;}
+}  // namespace detail
+// The CallContext of the handler call running on this thread; outside one, a
+// context with no deadline that never closes.
+inline CallContext call_context(){return detail::current_call?*detail::current_call:CallContext{};}
 
 // The base-protocol service every dispatcher answers beside its own.
 inline constexpr std::string_view kEndpointContract="abstraction.facade/endpoint@1";
@@ -12598,21 +12954,21 @@ args.action=action;
 args.resource=resource;
 args.at_least_revision=at_least_revision;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/authorization@1";v.method="DecideForAtLeastRevision";detail::enc_oa_authorization_decide_for_at_least_revision_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_decide_for_at_least_revision_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_decide_for_at_least_revision_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 DescriptionPage list_action_descriptions(const std::string& cursor,const std::int64_t& limit)override{detail::OAAuthorizationListActionDescriptionsArguments args;
 args.cursor=cursor;
 args.limit=limit;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/authorization@1";v.method="ListActionDescriptions";detail::enc_oa_authorization_list_action_descriptions_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_list_action_descriptions_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_list_action_descriptions_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 Decision decide(const std::string& action,const std::string& resource)override{detail::OAAuthorizationDecideArguments args;
 args.action=action;
 args.resource=resource;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/authorization@1";v.method="Decide";detail::enc_oa_authorization_decide_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_decide_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_decide_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 Decision decide_for(const Subject& subject,const std::string& action,const std::string& resource)override{detail::OAAuthorizationDecideForArguments args;
@@ -12620,7 +12976,7 @@ args.subject=subject;
 args.action=action;
 args.resource=resource;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/authorization@1";v.method="DecideFor";detail::enc_oa_authorization_decide_for_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_decide_for_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_decide_for_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 };
@@ -12642,7 +12998,12 @@ throw DispatchError("wrong_mode");}
 if(v.method=="DecideFor"){
 throw DispatchError("wrong_mode");}
 throw DispatchError("unknown_method");}
-std::string exchange_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.rights/authorization@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+std::string exchange_frame(std::string_view frame)override{return exchange_frame(frame,nullptr);}
+// Answers frame. closed, a flag the receiver sets when the caller's connection
+// closes, and the frame's timeout_ms make the CallContext the handler reads
+// through call_context().
+std::string exchange_frame(std::string_view frame,const std::atomic<bool>* closed){auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.rights/authorization@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+const CallContext call=detail::call_context_of(v,closed);detail::CallScope scope(&call);
 try{
 if(v.method=="DecideForAtLeastRevision"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_authorization_decide_for_at_least_revision_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_decide_for_at_least_revision(args);return detail::service_reply(v,payload);}
@@ -12659,7 +13020,7 @@ Raw invoke_decide_for_at_least_revision(const detail::OAAuthorizationDecideForAt
 RevisionDecision result{};
 try{
 result=handler.decide_for_at_least_revision(args.subject,args.action,args.resource,args.at_least_revision);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationDecideForAtLeastRevisionResult value;
 value.value=result;
@@ -12670,7 +13031,7 @@ Raw invoke_list_action_descriptions(const detail::OAAuthorizationListActionDescr
 DescriptionPage result{};
 try{
 result=handler.list_action_descriptions(args.cursor,args.limit);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationListActionDescriptionsResult value;
 value.value=result;
@@ -12681,7 +13042,7 @@ Raw invoke_decide(const detail::OAAuthorizationDecideArguments&args){
 Decision result{};
 try{
 result=handler.decide(args.action,args.resource);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationDecideResult value;
 value.value=result;
@@ -12692,7 +13053,7 @@ Raw invoke_decide_for(const detail::OAAuthorizationDecideForArguments&args){
 Decision result{};
 try{
 result=handler.decide_for(args.subject,args.action,args.resource);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationDecideForResult value;
 value.value=result;
@@ -12719,6 +13080,7 @@ virtual RuleRead read_rule(const Subject& subject,const std::string& action,cons
 virtual ActionEdit register_action(const std::string& expected_revision,const std::string& action)=0;
 virtual ActionEdit retire_action(const std::string& expected_revision,const std::string& action)=0;
 virtual DecisionExplanation explain_for(const Subject& subject,const std::string& action,const std::string& resource)=0;
+virtual CompiledDefaultPage list_compiled_defaults()=0;
 virtual DefaultPage list_defaults()=0;
 virtual ChangeRequestState request_change(const PolicyChange& change,const std::int64_t& wait_ms)=0;
 virtual ChangeRequestState observe_change_request(const std::string& id,const std::int64_t& wait_ms)=0;
@@ -12730,35 +13092,35 @@ PolicyObservation observe_policy(const std::string& after,const std::int64_t& wa
 args.after=after;
 args.wait_ms=wait_ms;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v.method="ObservePolicy";detail::enc_oa_authorization_operator_observe_policy_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_observe_policy_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_observe_policy_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 DescriptionEdit register_described_action(const std::string& expected_revision,const ActionDescription& description)override{detail::OAAuthorizationOperatorRegisterDescribedActionArguments args;
 args.expected_revision=expected_revision;
 args.description=description;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v.method="RegisterDescribedAction";detail::enc_oa_authorization_operator_register_described_action_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_register_described_action_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_register_described_action_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 PolicyEdit apply_first_use_allow(const std::string& expected_revision,const std::string& question_id)override{detail::OAAuthorizationOperatorApplyFirstUseAllowArguments args;
 args.expected_revision=expected_revision;
 args.question_id=question_id;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v.method="ApplyFirstUseAllow";detail::enc_oa_authorization_operator_apply_first_use_allow_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_apply_first_use_allow_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_apply_first_use_allow_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 PolicyPage list_policy(const std::string& cursor,const std::int64_t& limit)override{detail::OAAuthorizationOperatorListPolicyArguments args;
 args.cursor=cursor;
 args.limit=limit;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v.method="ListPolicy";detail::enc_oa_authorization_operator_list_policy_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_list_policy_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_list_policy_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 PolicyEdit set_rule(const std::string& expected_revision,const PolicyRule& rule)override{detail::OAAuthorizationOperatorSetRuleArguments args;
 args.expected_revision=expected_revision;
 args.rule=rule;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v.method="SetRule";detail::enc_oa_authorization_operator_set_rule_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_set_rule_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_set_rule_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 PolicyEdit revoke_rule(const std::string& expected_revision,const Subject& subject,const std::string& action,const std::string& resource)override{detail::OAAuthorizationOperatorRevokeRuleArguments args;
@@ -12767,7 +13129,7 @@ args.subject=subject;
 args.action=action;
 args.resource=resource;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v.method="RevokeRule";detail::enc_oa_authorization_operator_revoke_rule_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_revoke_rule_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_revoke_rule_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 PolicyEdit stop_answerer(const std::string& expected_revision,const Subject& answerer,const bool& also_revoke_grants)override{detail::OAAuthorizationOperatorStopAnswererArguments args;
@@ -12775,7 +13137,7 @@ args.expected_revision=expected_revision;
 args.answerer=answerer;
 args.also_revoke_grants=also_revoke_grants;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v.method="StopAnswerer";detail::enc_oa_authorization_operator_stop_answerer_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_stop_answerer_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_stop_answerer_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 PolicyEdit revoke_answer_permits(const std::string& expected_revision,const Subject& answerer,const Subject& target,const std::vector<std::string>& actions,const std::string& resource,const std::string& question_id)override{detail::OAAuthorizationOperatorRevokeAnswerPermitsArguments args;
@@ -12786,7 +13148,7 @@ args.actions=actions;
 args.resource=resource;
 args.question_id=question_id;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v.method="RevokeAnswerPermits";detail::enc_oa_authorization_operator_revoke_answer_permits_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_revoke_answer_permits_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_revoke_answer_permits_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 PolicyEdit set_rule_for(const std::string& expected_revision,const PolicyRule& rule,const std::int64_t& ttl_ms,const std::string& why)override{detail::OAAuthorizationOperatorSetRuleForArguments args;
@@ -12795,7 +13157,7 @@ args.rule=rule;
 args.ttl_ms=ttl_ms;
 args.why=why;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v.method="SetRuleFor";detail::enc_oa_authorization_operator_set_rule_for_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_set_rule_for_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_set_rule_for_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 PolicyEdit set_rules_for(const std::string& expected_revision,const std::vector<PolicyRule>& rules,const std::int64_t& ttl_ms,const std::string& why)override{detail::OAAuthorizationOperatorSetRulesForArguments args;
@@ -12804,7 +13166,7 @@ args.rules=rules;
 args.ttl_ms=ttl_ms;
 args.why=why;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v.method="SetRulesFor";detail::enc_oa_authorization_operator_set_rules_for_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_set_rules_for_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_set_rules_for_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 RuleRead read_rule(const Subject& subject,const std::string& action,const std::string& resource)override{detail::OAAuthorizationOperatorReadRuleArguments args;
@@ -12812,21 +13174,21 @@ args.subject=subject;
 args.action=action;
 args.resource=resource;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v.method="ReadRule";detail::enc_oa_authorization_operator_read_rule_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_read_rule_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_read_rule_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 ActionEdit register_action(const std::string& expected_revision,const std::string& action)override{detail::OAAuthorizationOperatorRegisterActionArguments args;
 args.expected_revision=expected_revision;
 args.action=action;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v.method="RegisterAction";detail::enc_oa_authorization_operator_register_action_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_register_action_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_register_action_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 ActionEdit retire_action(const std::string& expected_revision,const std::string& action)override{detail::OAAuthorizationOperatorRetireActionArguments args;
 args.expected_revision=expected_revision;
 args.action=action;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v.method="RetireAction";detail::enc_oa_authorization_operator_retire_action_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_retire_action_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_retire_action_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 DecisionExplanation explain_for(const Subject& subject,const std::string& action,const std::string& resource)override{detail::OAAuthorizationOperatorExplainForArguments args;
@@ -12834,31 +13196,36 @@ args.subject=subject;
 args.action=action;
 args.resource=resource;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v.method="ExplainFor";detail::enc_oa_authorization_operator_explain_for_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_explain_for_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_explain_for_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+return result.value;
+}
+CompiledDefaultPage list_compiled_defaults()override{detail::OAAuthorizationOperatorListCompiledDefaultsArguments args;
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v.method="ListCompiledDefaults";detail::enc_oa_authorization_operator_list_compiled_defaults_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_list_compiled_defaults_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 DefaultPage list_defaults()override{detail::OAAuthorizationOperatorListDefaultsArguments args;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v.method="ListDefaults";detail::enc_oa_authorization_operator_list_defaults_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_list_defaults_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_list_defaults_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 ChangeRequestState request_change(const PolicyChange& change,const std::int64_t& wait_ms)override{detail::OAAuthorizationOperatorRequestChangeArguments args;
 args.change=change;
 args.wait_ms=wait_ms;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v.method="RequestChange";detail::enc_oa_authorization_operator_request_change_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_request_change_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_request_change_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 ChangeRequestState observe_change_request(const std::string& id,const std::int64_t& wait_ms)override{detail::OAAuthorizationOperatorObserveChangeRequestArguments args;
 args.id=id;
 args.wait_ms=wait_ms;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v.method="ObserveChangeRequest";detail::enc_oa_authorization_operator_observe_change_request_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_observe_change_request_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_observe_change_request_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 ChangeRequestPage list_change_requests()override{detail::OAAuthorizationOperatorListChangeRequestsArguments args;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v.method="ListChangeRequests";detail::enc_oa_authorization_operator_list_change_requests_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_list_change_requests_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_list_change_requests_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 DefaultEdit set_default(const std::string& expected_revision,const std::string& name,const bool& on)override{detail::OAAuthorizationOperatorSetDefaultArguments args;
@@ -12866,7 +13233,7 @@ args.expected_revision=expected_revision;
 args.name=name;
 args.on=on;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v.method="SetDefault";detail::enc_oa_authorization_operator_set_default_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_set_default_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_set_default_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 auto observe_policy_pages(const std::string& after,const std::int64_t& wait_ms){if(wait_ms<0||wait_ms>30000)throw std::invalid_argument("observe wait_ms is 0..30000");detail::OAAuthorizationOperatorObservePolicyArguments _observe_args;
@@ -12883,7 +13250,7 @@ struct AuthorizationOperatorDispatcher:FrameWriter,FrameExchanger{AuthorizationO
 template<class H,class=decltype(static_cast<AuthorizationOperator&>(*static_cast<H*>(nullptr)))>explicit AuthorizationOperatorDispatcher(H&h):handler(h),ready_self_(&h),ready_hook_(detail::ready_hook<H>(0)),metadata_hook_(detail::metadata_hook<H>(0)){}
 // This dispatcher's service as abstraction.facade/endpoint@1 Describe lists it.
 DescribedService describe_service()const{DescribedService s{"abstraction.rights/operator@1",true,std::string()};if(ready_hook_){s.ready=ready_hook_(ready_self_,s.why);if(s.ready)s.why.clear();}return s;}
-std::string describe_service_definition_hash()const{return "sha256:ce2cb03fe39562443081f045714cde4406f0d508249086bbe194f3dab9dd5c71";}
+std::string describe_service_definition_hash()const{return "sha256:81bb5e2ff22a2cae424ae339d0045f4ca2340e151a759d197f03124e9540d7ed";}
 std::pair<std::vector<std::string>,std::map<std::string,std::string>> describe_service_metadata()const{if(metadata_hook_)return metadata_hook_(ready_self_);return {};}
 void write_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service!="abstraction.rights/operator@1")throw DispatchError("unknown_service");
 if(v.method=="ObservePolicy"){
@@ -12914,6 +13281,8 @@ if(v.method=="RetireAction"){
 throw DispatchError("wrong_mode");}
 if(v.method=="ExplainFor"){
 throw DispatchError("wrong_mode");}
+if(v.method=="ListCompiledDefaults"){
+throw DispatchError("wrong_mode");}
 if(v.method=="ListDefaults"){
 throw DispatchError("wrong_mode");}
 if(v.method=="RequestChange"){
@@ -12925,7 +13294,12 @@ throw DispatchError("wrong_mode");}
 if(v.method=="SetDefault"){
 throw DispatchError("wrong_mode");}
 throw DispatchError("unknown_method");}
-std::string exchange_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.rights/operator@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+std::string exchange_frame(std::string_view frame)override{return exchange_frame(frame,nullptr);}
+// Answers frame. closed, a flag the receiver sets when the caller's connection
+// closes, and the frame's timeout_ms make the CallContext the handler reads
+// through call_context().
+std::string exchange_frame(std::string_view frame,const std::atomic<bool>* closed){auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.rights/operator@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+const CallContext call=detail::call_context_of(v,closed);detail::CallScope scope(&call);
 try{
 if(v.method=="ObservePolicy"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_authorization_operator_observe_policy_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_observe_policy(args);return detail::service_reply(v,payload);}
@@ -12955,6 +13329,8 @@ if(v.method=="RetireAction"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_authorization_operator_retire_action_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_retire_action(args);return detail::service_reply(v,payload);}
 if(v.method=="ExplainFor"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_authorization_operator_explain_for_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_explain_for(args);return detail::service_reply(v,payload);}
+if(v.method=="ListCompiledDefaults"){
+detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_authorization_operator_list_compiled_defaults_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_list_compiled_defaults(args);return detail::service_reply(v,payload);}
 if(v.method=="ListDefaults"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_authorization_operator_list_defaults_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_list_defaults(args);return detail::service_reply(v,payload);}
 if(v.method=="RequestChange"){
@@ -12972,7 +13348,7 @@ Raw invoke_observe_policy(const detail::OAAuthorizationOperatorObservePolicyArgu
 PolicyObservation result{};
 try{
 result=handler.observe_policy(args.after,args.wait_ms);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationOperatorObservePolicyResult value;
 value.value=result;
@@ -12983,7 +13359,7 @@ Raw invoke_register_described_action(const detail::OAAuthorizationOperatorRegist
 DescriptionEdit result{};
 try{
 result=handler.register_described_action(args.expected_revision,args.description);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationOperatorRegisterDescribedActionResult value;
 value.value=result;
@@ -12994,7 +13370,7 @@ Raw invoke_apply_first_use_allow(const detail::OAAuthorizationOperatorApplyFirst
 PolicyEdit result{};
 try{
 result=handler.apply_first_use_allow(args.expected_revision,args.question_id);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationOperatorApplyFirstUseAllowResult value;
 value.value=result;
@@ -13005,7 +13381,7 @@ Raw invoke_list_policy(const detail::OAAuthorizationOperatorListPolicyArguments&
 PolicyPage result{};
 try{
 result=handler.list_policy(args.cursor,args.limit);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationOperatorListPolicyResult value;
 value.value=result;
@@ -13016,7 +13392,7 @@ Raw invoke_set_rule(const detail::OAAuthorizationOperatorSetRuleArguments&args){
 PolicyEdit result{};
 try{
 result=handler.set_rule(args.expected_revision,args.rule);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationOperatorSetRuleResult value;
 value.value=result;
@@ -13027,7 +13403,7 @@ Raw invoke_revoke_rule(const detail::OAAuthorizationOperatorRevokeRuleArguments&
 PolicyEdit result{};
 try{
 result=handler.revoke_rule(args.expected_revision,args.subject,args.action,args.resource);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationOperatorRevokeRuleResult value;
 value.value=result;
@@ -13038,7 +13414,7 @@ Raw invoke_stop_answerer(const detail::OAAuthorizationOperatorStopAnswererArgume
 PolicyEdit result{};
 try{
 result=handler.stop_answerer(args.expected_revision,args.answerer,args.also_revoke_grants);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationOperatorStopAnswererResult value;
 value.value=result;
@@ -13049,7 +13425,7 @@ Raw invoke_revoke_answer_permits(const detail::OAAuthorizationOperatorRevokeAnsw
 PolicyEdit result{};
 try{
 result=handler.revoke_answer_permits(args.expected_revision,args.answerer,args.target,args.actions,args.resource,args.question_id);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationOperatorRevokeAnswerPermitsResult value;
 value.value=result;
@@ -13060,7 +13436,7 @@ Raw invoke_set_rule_for(const detail::OAAuthorizationOperatorSetRuleForArguments
 PolicyEdit result{};
 try{
 result=handler.set_rule_for(args.expected_revision,args.rule,args.ttl_ms,args.why);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationOperatorSetRuleForResult value;
 value.value=result;
@@ -13071,7 +13447,7 @@ Raw invoke_set_rules_for(const detail::OAAuthorizationOperatorSetRulesForArgumen
 PolicyEdit result{};
 try{
 result=handler.set_rules_for(args.expected_revision,args.rules,args.ttl_ms,args.why);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationOperatorSetRulesForResult value;
 value.value=result;
@@ -13082,7 +13458,7 @@ Raw invoke_read_rule(const detail::OAAuthorizationOperatorReadRuleArguments&args
 RuleRead result{};
 try{
 result=handler.read_rule(args.subject,args.action,args.resource);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationOperatorReadRuleResult value;
 value.value=result;
@@ -13093,7 +13469,7 @@ Raw invoke_register_action(const detail::OAAuthorizationOperatorRegisterActionAr
 ActionEdit result{};
 try{
 result=handler.register_action(args.expected_revision,args.action);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationOperatorRegisterActionResult value;
 value.value=result;
@@ -13104,7 +13480,7 @@ Raw invoke_retire_action(const detail::OAAuthorizationOperatorRetireActionArgume
 ActionEdit result{};
 try{
 result=handler.retire_action(args.expected_revision,args.action);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationOperatorRetireActionResult value;
 value.value=result;
@@ -13115,11 +13491,23 @@ Raw invoke_explain_for(const detail::OAAuthorizationOperatorExplainForArguments&
 DecisionExplanation result{};
 try{
 result=handler.explain_for(args.subject,args.action,args.resource);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationOperatorExplainForResult value;
 value.value=result;
 Raw payload;detail::enc_oa_authorization_operator_explain_for_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_authorization_operator_explain_for_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
+}catch(...){throw ServiceError("invalid_result","");}
+}
+Raw invoke_list_compiled_defaults(const detail::OAAuthorizationOperatorListCompiledDefaultsArguments&args){
+(void)args;
+CompiledDefaultPage result{};
+try{
+result=handler.list_compiled_defaults();
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
+try{
+detail::OAAuthorizationOperatorListCompiledDefaultsResult value;
+value.value=result;
+Raw payload;detail::enc_oa_authorization_operator_list_compiled_defaults_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_authorization_operator_list_compiled_defaults_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
 }catch(...){throw ServiceError("invalid_result","");}
 }
 Raw invoke_list_defaults(const detail::OAAuthorizationOperatorListDefaultsArguments&args){
@@ -13127,7 +13515,7 @@ Raw invoke_list_defaults(const detail::OAAuthorizationOperatorListDefaultsArgume
 DefaultPage result{};
 try{
 result=handler.list_defaults();
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationOperatorListDefaultsResult value;
 value.value=result;
@@ -13138,7 +13526,7 @@ Raw invoke_request_change(const detail::OAAuthorizationOperatorRequestChangeArgu
 ChangeRequestState result{};
 try{
 result=handler.request_change(args.change,args.wait_ms);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationOperatorRequestChangeResult value;
 value.value=result;
@@ -13149,7 +13537,7 @@ Raw invoke_observe_change_request(const detail::OAAuthorizationOperatorObserveCh
 ChangeRequestState result{};
 try{
 result=handler.observe_change_request(args.id,args.wait_ms);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationOperatorObserveChangeRequestResult value;
 value.value=result;
@@ -13161,7 +13549,7 @@ Raw invoke_list_change_requests(const detail::OAAuthorizationOperatorListChangeR
 ChangeRequestPage result{};
 try{
 result=handler.list_change_requests();
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationOperatorListChangeRequestsResult value;
 value.value=result;
@@ -13172,7 +13560,7 @@ Raw invoke_set_default(const detail::OAAuthorizationOperatorSetDefaultArguments&
 DefaultEdit result{};
 try{
 result=handler.set_default(args.expected_revision,args.name,args.on);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAAuthorizationOperatorSetDefaultResult value;
 value.value=result;
@@ -13196,34 +13584,34 @@ PermissionDefinitionPage list_permission_definitions(const std::string& cursor,c
 args.cursor=cursor;
 args.limit=limit;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/authorization@2";v.method="ListPermissionDefinitions";detail::enc_oa_selector_authorization_list_permission_definitions_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_list_permission_definitions_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_list_permission_definitions_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 PermissionBundlePage list_permission_bundles(const std::string& cursor,const std::int64_t& limit)override{detail::OASelectorAuthorizationListPermissionBundlesArguments args;
 args.cursor=cursor;
 args.limit=limit;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/authorization@2";v.method="ListPermissionBundles";detail::enc_oa_selector_authorization_list_permission_bundles_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_list_permission_bundles_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_list_permission_bundles_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 BatchDecision check_batch(const CheckBatchRequest& request)override{detail::OASelectorAuthorizationCheckBatchArguments args;
 args.request=request;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/authorization@2";v.method="CheckBatch";detail::enc_oa_selector_authorization_check_batch_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_check_batch_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_check_batch_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 BatchDecision check_batch_for(const Subject& subject,const CheckBatchRequest& request)override{detail::OASelectorAuthorizationCheckBatchForArguments args;
 args.subject=subject;
 args.request=request;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/authorization@2";v.method="CheckBatchFor";detail::enc_oa_selector_authorization_check_batch_for_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_check_batch_for_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_check_batch_for_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 Decision check_legacy_operation_for(const Subject& subject,const LegacyOperationRequest& request)override{detail::OASelectorAuthorizationCheckLegacyOperationForArguments args;
 args.subject=subject;
 args.request=request;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/authorization@2";v.method="CheckLegacyOperationFor";detail::enc_oa_selector_authorization_check_legacy_operation_for_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_check_legacy_operation_for_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_check_legacy_operation_for_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 };
@@ -13247,7 +13635,12 @@ throw DispatchError("wrong_mode");}
 if(v.method=="CheckLegacyOperationFor"){
 throw DispatchError("wrong_mode");}
 throw DispatchError("unknown_method");}
-std::string exchange_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.rights/authorization@2"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+std::string exchange_frame(std::string_view frame)override{return exchange_frame(frame,nullptr);}
+// Answers frame. closed, a flag the receiver sets when the caller's connection
+// closes, and the frame's timeout_ms make the CallContext the handler reads
+// through call_context().
+std::string exchange_frame(std::string_view frame,const std::atomic<bool>* closed){auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.rights/authorization@2"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+const CallContext call=detail::call_context_of(v,closed);detail::CallScope scope(&call);
 try{
 if(v.method=="ListPermissionDefinitions"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_selector_authorization_list_permission_definitions_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_list_permission_definitions(args);return detail::service_reply(v,payload);}
@@ -13266,7 +13659,7 @@ Raw invoke_list_permission_definitions(const detail::OASelectorAuthorizationList
 PermissionDefinitionPage result{};
 try{
 result=handler.list_permission_definitions(args.cursor,args.limit);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OASelectorAuthorizationListPermissionDefinitionsResult value;
 value.value=result;
@@ -13277,7 +13670,7 @@ Raw invoke_list_permission_bundles(const detail::OASelectorAuthorizationListPerm
 PermissionBundlePage result{};
 try{
 result=handler.list_permission_bundles(args.cursor,args.limit);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OASelectorAuthorizationListPermissionBundlesResult value;
 value.value=result;
@@ -13288,7 +13681,7 @@ Raw invoke_check_batch(const detail::OASelectorAuthorizationCheckBatchArguments&
 BatchDecision result{};
 try{
 result=handler.check_batch(args.request);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OASelectorAuthorizationCheckBatchResult value;
 value.value=result;
@@ -13299,7 +13692,7 @@ Raw invoke_check_batch_for(const detail::OASelectorAuthorizationCheckBatchForArg
 BatchDecision result{};
 try{
 result=handler.check_batch_for(args.subject,args.request);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OASelectorAuthorizationCheckBatchForResult value;
 value.value=result;
@@ -13310,7 +13703,7 @@ Raw invoke_check_legacy_operation_for(const detail::OASelectorAuthorizationCheck
 Decision result{};
 try{
 result=handler.check_legacy_operation_for(args.subject,args.request);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OASelectorAuthorizationCheckLegacyOperationForResult value;
 value.value=result;
@@ -13337,14 +13730,14 @@ SelectorRulePage list_selector_rules(const std::string& cursor,const std::int64_
 args.cursor=cursor;
 args.limit=limit;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@2";v.method="ListSelectorRules";detail::enc_oa_selector_authorization_operator_list_selector_rules_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_operator_list_selector_rules_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_operator_list_selector_rules_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 SelectorRuleRead read_selector_rule(const Subject& subject,const PermissionSelection& selection)override{detail::OASelectorAuthorizationOperatorReadSelectorRuleArguments args;
 args.subject=subject;
 args.selection=selection;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@2";v.method="ReadSelectorRule";detail::enc_oa_selector_authorization_operator_read_selector_rule_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_operator_read_selector_rule_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_operator_read_selector_rule_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 SelectorEdit set_selector_rule(const std::string& expected_revision,const SelectorRule& rule,const std::int64_t& ttl_ms,const std::string& why)override{detail::OASelectorAuthorizationOperatorSetSelectorRuleArguments args;
@@ -13353,7 +13746,7 @@ args.rule=rule;
 args.ttl_ms=ttl_ms;
 args.why=why;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@2";v.method="SetSelectorRule";detail::enc_oa_selector_authorization_operator_set_selector_rule_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_operator_set_selector_rule_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_operator_set_selector_rule_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 SelectorEdit remove_selector_rule(const std::string& expected_revision,const Subject& subject,const PermissionSelection& selection)override{detail::OASelectorAuthorizationOperatorRemoveSelectorRuleArguments args;
@@ -13361,7 +13754,7 @@ args.expected_revision=expected_revision;
 args.subject=subject;
 args.selection=selection;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@2";v.method="RemoveSelectorRule";detail::enc_oa_selector_authorization_operator_remove_selector_rule_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_operator_remove_selector_rule_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_operator_remove_selector_rule_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 SelectorEdit apply_bundle(const std::string& expected_revision,const Subject& subject,const std::string& bundle_ref,const ResourceSelector& selector,const std::int64_t& ttl_ms,const std::string& why)override{detail::OASelectorAuthorizationOperatorApplyBundleArguments args;
@@ -13372,7 +13765,7 @@ args.selector=selector;
 args.ttl_ms=ttl_ms;
 args.why=why;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@2";v.method="ApplyBundle";detail::enc_oa_selector_authorization_operator_apply_bundle_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_operator_apply_bundle_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_operator_apply_bundle_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 SelectorEdit remove_bundle(const std::string& expected_revision,const Subject& subject,const std::string& origin_id)override{detail::OASelectorAuthorizationOperatorRemoveBundleArguments args;
@@ -13380,21 +13773,21 @@ args.expected_revision=expected_revision;
 args.subject=subject;
 args.origin_id=origin_id;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@2";v.method="RemoveBundle";detail::enc_oa_selector_authorization_operator_remove_bundle_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_operator_remove_bundle_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_operator_remove_bundle_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 SelectorEdit apply_permission_allow(const std::string& expected_revision,const std::string& question_id)override{detail::OASelectorAuthorizationOperatorApplyPermissionAllowArguments args;
 args.expected_revision=expected_revision;
 args.question_id=question_id;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@2";v.method="ApplyPermissionAllow";detail::enc_oa_selector_authorization_operator_apply_permission_allow_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_operator_apply_permission_allow_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_operator_apply_permission_allow_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 SelectorEdit undo_permission_effect(const std::string& expected_revision,const std::string& question_id)override{detail::OASelectorAuthorizationOperatorUndoPermissionEffectArguments args;
 args.expected_revision=expected_revision;
 args.question_id=question_id;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@2";v.method="UndoPermissionEffect";detail::enc_oa_selector_authorization_operator_undo_permission_effect_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_operator_undo_permission_effect_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_operator_undo_permission_effect_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 };
@@ -13424,7 +13817,12 @@ throw DispatchError("wrong_mode");}
 if(v.method=="UndoPermissionEffect"){
 throw DispatchError("wrong_mode");}
 throw DispatchError("unknown_method");}
-std::string exchange_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.rights/operator@2"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+std::string exchange_frame(std::string_view frame)override{return exchange_frame(frame,nullptr);}
+// Answers frame. closed, a flag the receiver sets when the caller's connection
+// closes, and the frame's timeout_ms make the CallContext the handler reads
+// through call_context().
+std::string exchange_frame(std::string_view frame,const std::atomic<bool>* closed){auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.rights/operator@2"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+const CallContext call=detail::call_context_of(v,closed);detail::CallScope scope(&call);
 try{
 if(v.method=="ListSelectorRules"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_selector_authorization_operator_list_selector_rules_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_list_selector_rules(args);return detail::service_reply(v,payload);}
@@ -13449,7 +13847,7 @@ Raw invoke_list_selector_rules(const detail::OASelectorAuthorizationOperatorList
 SelectorRulePage result{};
 try{
 result=handler.list_selector_rules(args.cursor,args.limit);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OASelectorAuthorizationOperatorListSelectorRulesResult value;
 value.value=result;
@@ -13460,7 +13858,7 @@ Raw invoke_read_selector_rule(const detail::OASelectorAuthorizationOperatorReadS
 SelectorRuleRead result{};
 try{
 result=handler.read_selector_rule(args.subject,args.selection);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OASelectorAuthorizationOperatorReadSelectorRuleResult value;
 value.value=result;
@@ -13471,7 +13869,7 @@ Raw invoke_set_selector_rule(const detail::OASelectorAuthorizationOperatorSetSel
 SelectorEdit result{};
 try{
 result=handler.set_selector_rule(args.expected_revision,args.rule,args.ttl_ms,args.why);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OASelectorAuthorizationOperatorSetSelectorRuleResult value;
 value.value=result;
@@ -13482,7 +13880,7 @@ Raw invoke_remove_selector_rule(const detail::OASelectorAuthorizationOperatorRem
 SelectorEdit result{};
 try{
 result=handler.remove_selector_rule(args.expected_revision,args.subject,args.selection);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OASelectorAuthorizationOperatorRemoveSelectorRuleResult value;
 value.value=result;
@@ -13493,7 +13891,7 @@ Raw invoke_apply_bundle(const detail::OASelectorAuthorizationOperatorApplyBundle
 SelectorEdit result{};
 try{
 result=handler.apply_bundle(args.expected_revision,args.subject,args.bundle_ref,args.selector,args.ttl_ms,args.why);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OASelectorAuthorizationOperatorApplyBundleResult value;
 value.value=result;
@@ -13504,7 +13902,7 @@ Raw invoke_remove_bundle(const detail::OASelectorAuthorizationOperatorRemoveBund
 SelectorEdit result{};
 try{
 result=handler.remove_bundle(args.expected_revision,args.subject,args.origin_id);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OASelectorAuthorizationOperatorRemoveBundleResult value;
 value.value=result;
@@ -13515,7 +13913,7 @@ Raw invoke_apply_permission_allow(const detail::OASelectorAuthorizationOperatorA
 SelectorEdit result{};
 try{
 result=handler.apply_permission_allow(args.expected_revision,args.question_id);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OASelectorAuthorizationOperatorApplyPermissionAllowResult value;
 value.value=result;
@@ -13526,7 +13924,7 @@ Raw invoke_undo_permission_effect(const detail::OASelectorAuthorizationOperatorU
 SelectorEdit result{};
 try{
 result=handler.undo_permission_effect(args.expected_revision,args.question_id);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OASelectorAuthorizationOperatorUndoPermissionEffectResult value;
 value.value=result;
@@ -13699,6 +14097,20 @@ inline std::string encode_default_page_at(const DefaultPage& v,int depth){detail
 }  // namespace detail
 inline std::string encode_default_page(const DefaultPage& v){return detail::encode_default_page_at(v,0)+"\n";}
 inline DefaultPage decode_default_page(std::string_view in){std::size_t n=0;auto v=detail::decode_default_page_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
+
+namespace detail {
+inline CompiledDefault decode_compiled_default_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_compiled_default(r);consumed=r.pos;return v;}
+inline std::string encode_compiled_default_at(const CompiledDefault& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_compiled_default(out,v,depth);std::size_t n=0;decode_compiled_default_at(out,depth,64,n);return out;}
+}  // namespace detail
+inline std::string encode_compiled_default(const CompiledDefault& v){return detail::encode_compiled_default_at(v,0)+"\n";}
+inline CompiledDefault decode_compiled_default(std::string_view in){std::size_t n=0;auto v=detail::decode_compiled_default_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
+
+namespace detail {
+inline CompiledDefaultPage decode_compiled_default_page_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_compiled_default_page(r);consumed=r.pos;return v;}
+inline std::string encode_compiled_default_page_at(const CompiledDefaultPage& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_compiled_default_page(out,v,depth);std::size_t n=0;decode_compiled_default_page_at(out,depth,64,n);return out;}
+}  // namespace detail
+inline std::string encode_compiled_default_page(const CompiledDefaultPage& v){return detail::encode_compiled_default_page_at(v,0)+"\n";}
+inline CompiledDefaultPage decode_compiled_default_page(std::string_view in){std::size_t n=0;auto v=detail::decode_compiled_default_page_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
 
 namespace detail {
 inline DefaultEdit decode_default_edit_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_default_edit(r);consumed=r.pos;return v;}

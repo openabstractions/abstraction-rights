@@ -5,6 +5,7 @@
 /** The frame transport a generated client calls: a facade binding or a connector's transport. */
 interface FrameTransport {
   exchangeFrame(frame: Uint8Array): Promise<Uint8Array>;
+  exchangeFrameTimed?(frame: Uint8Array, timedHead: Uint8Array, timedTail: Uint8Array): Promise<Uint8Array>;
   writeFrame(frame: Uint8Array): Promise<void>;
 }
 
@@ -116,6 +117,8 @@ export declare class AuthorizationOperatorClient {
   retireAction(expectedRevision: string, action: string): Promise<ActionEdit>;
   /** Under operator authorization, rechecked before returning, evaluate subject on one exact action/resource exactly as a decision does and report the step that decided it (RIGHTS-O14). It asks nobody, records nothing and changes no rule or cache. An earlier operator@1 service returns unknown_method. */
   explainFor(subject: Subject, action: string, resource: string): Promise<DecisionExplanation>;
+  /** Read the answering engine's compiled defaults with ListDefaults authorization rechecked before returning (RIGHTS-O13). This read supplies policy metadata only. An earlier operator@1 service returns unknown_method. */
+  listCompiledDefaults(): Promise<CompiledDefaultPage>;
   /** Read every configured account-wide default and its switch under operator authorization, rechecked before returning. An earlier operator@1 service returns unknown_method. */
   listDefaults(): Promise<DefaultPage>;
   /** Request one typed rights change (RIGHTS-O17). The Panel window applies its changes through the direct methods. Any other operator program's change becomes a pending request the person confirms in a person-only popup the service words; the call waits up to wait_ms for the answer and then returns pending with the request id. A request expires ten minutes after it was made. Allow applies exactly that change, once. A caller whose own connection-bound token is elevated is exempt while the elevated-callers default is on: its change applies at once. Every applied change writes an Activity line with Undo. An earlier operator@1 service returns unknown_method; a caller must not fall back to a direct edit. */
@@ -209,6 +212,22 @@ export interface CheckBatchRequest {
   expectedRevision: string;
   collectionAdmission: PermissionKey | null;
   resources: ConcreteResource[];
+}
+
+// One default compiled into the answering rights engine. The name identifies
+// the policy, the action and resource name its target form, and every decision
+// supplies its own proof. A compiled default has no switch.
+export interface CompiledDefault {
+  name: string;
+  action: string;
+  resource: string;
+}
+
+// The answering engine's compiled defaults, sorted by name. A page may be
+// empty. Refusals carry no defaults.
+export interface CompiledDefaultPage {
+  outcome: PolicyPageOutcome;
+  defaults: CompiledDefault[];
 }
 
 // A concrete resource, never a grant selector. Historical captured evidence is
@@ -354,6 +373,8 @@ export interface JsonRecords {
   DescriptionPage: DescriptionPage;
   AccountDefault: AccountDefault;
   DefaultPage: DefaultPage;
+  CompiledDefault: CompiledDefault;
+  CompiledDefaultPage: CompiledDefaultPage;
   DefaultEdit: DefaultEdit;
   DecisionExplanation: DecisionExplanation;
   PolicyChange: PolicyChange;
@@ -699,7 +720,7 @@ export interface RuleRecord {
   expires: string;
 }
 
-/** Typed authorization: permissions keyed by action and resource profile, decided for One resources and All collections from one snapshot. authorization@1 decides exact action and resource strings; a program uses this service for typed selectors. The Go client type rights.Client serves both services: ResolveRights binds authorization@1 for Decide, DecideFor, DecideForAtLeastRevision, Require and ListActionDescriptions, and ResolveRightsSelector binds this service for ListPermissionDefinitions, ListPermissionBundles, CheckBatch, CheckBatchFor and CheckLegacyOperationFor. A method of the other service answers unknown_method. */
+/** Typed authorization: permissions keyed by action and resource profile, decided for One resources and All collections from one snapshot. authorization@1 decides exact action and resource strings; a program uses this service for typed selectors. The Go client type rights.Client serves both services: ResolveRightsAuthorization binds authorization@1 for Decide, DecideFor, DecideForAtLeastRevision, Require and ListActionDescriptions, and ResolveRightsAuthorizationV2 binds this service for ListPermissionDefinitions, ListPermissionBundles, CheckBatch, CheckBatchFor and CheckLegacyOperationFor. A method of the other service answers unknown_method. */
 export declare class SelectorAuthorizationClient {
   constructor(transport: FrameTransport);
   /** List the typed permission definitions the catalogue serves: each action with its resource profile and the selectors it supports. Callers of the runtime's own account only. A page binds one policy revision; a cursor from another revision reads gap. */
@@ -801,12 +822,15 @@ export declare class ServiceError extends Error {
 }
 
 export type ServiceErrorCode = (typeof ServiceErrorCode)[keyof typeof ServiceErrorCode];
-export declare const ServiceErrorCode: Readonly<{ HandlerError: "handler_error"; InvalidResult: "invalid_result"; UnknownVersion: "unknown_version"; UnknownService: "unknown_service"; UnknownMethod: "unknown_method"; WrongMode: "wrong_mode" }>;
+export declare const ServiceErrorCode: Readonly<{ HandlerError: "handler_error"; InvalidResult: "invalid_result"; UnknownVersion: "unknown_version"; UnknownService: "unknown_service"; UnknownMethod: "unknown_method"; WrongMode: "wrong_mode"; Internal: "internal" }>;
 
 // [Subject](https://openabstractions.github.io/reference.html#concept-rights.subject):
 // Receiving policy account and program target. Native programs use the shared
-// absolute-path/MSIX grammar; the distinct remote kind is remote:<64 lowercase
-// hex leaf-SPKI-SHA256> from the shared live-pin mapping. Remote targets match
+// absolute-path/MSIX grammar; a signed application's rules name
+// publisher:<publisher>/<product> (RIGHTS-A8), which a decision uses for a
+// caller whose bound code proves that publisher and which never acts as native
+// authority; the distinct remote kind is remote:<64 lowercase hex
+// leaf-SPKI-SHA256> from the shared live-pin mapping. Remote targets match
 // exact account/token/action/resource only, with no defaults, wildcard
 // selectors or native operator authority. This serialized subject is an
 // assertion by an explicitly authorized native enforcement point, contains no
@@ -842,6 +866,10 @@ export declare function decodeChangeRequestPage(data: Uint8Array): ChangeRequest
 export declare function decodeChangeRequestState(data: Uint8Array): ChangeRequestState;
 
 export declare function decodeCheckBatchRequest(data: Uint8Array): CheckBatchRequest;
+
+export declare function decodeCompiledDefault(data: Uint8Array): CompiledDefault;
+
+export declare function decodeCompiledDefaultPage(data: Uint8Array): CompiledDefaultPage;
 
 export declare function decodeConcreteResource(data: Uint8Array): ConcreteResource;
 
@@ -939,6 +967,10 @@ export declare function encodeChangeRequestState(v: ChangeRequestState): Uint8Ar
 
 export declare function encodeCheckBatchRequest(v: CheckBatchRequest): Uint8Array;
 
+export declare function encodeCompiledDefault(v: CompiledDefault): Uint8Array;
+
+export declare function encodeCompiledDefaultPage(v: CompiledDefaultPage): Uint8Array;
+
 export declare function encodeConcreteResource(v: ConcreteResource): Uint8Array;
 
 export declare function encodeDecision(v: Decision): Uint8Array;
@@ -1015,6 +1047,8 @@ export declare const fromJson: <K extends keyof JsonRecords>(kind: K, data: Uint
 
 export declare const knownRights: readonly ["awake"];
 
+export declare const legacyExactResourceProfile: string;
+
 export declare function newAccountDefault(): AccountDefault;
 
 export declare function newActionDescription(): ActionDescription;
@@ -1036,6 +1070,10 @@ export declare function newChangeRequestPage(): ChangeRequestPage;
 export declare function newChangeRequestState(): ChangeRequestState;
 
 export declare function newCheckBatchRequest(): CheckBatchRequest;
+
+export declare function newCompiledDefault(): CompiledDefault;
+
+export declare function newCompiledDefaultPage(): CompiledDefaultPage;
 
 export declare function newConcreteResource(): ConcreteResource;
 
@@ -1113,7 +1151,23 @@ export declare const operations: readonly ["register", "ask", "hold", "check", "
 
 export declare const refusalCodes: readonly ["internal", "invalid_request", "caller_refused", "unknown_operation", "not_administrator", "pending", "denied", "denied_permanently", "unsupported_hold", "platform_refused", "unknown_app", "unknown_right", "not_granted", "bad_secret", "bad_token"];
 
+export declare function resolveRightsAuthorization(machine: { resolveService(contract: string, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote"; waitMs?: number }): Promise<FrameTransport> }, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote" }): Promise<AuthorizationClient>;
+
+export declare function resolveRightsAuthorizationV2(machine: { resolveService(contract: string, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote"; waitMs?: number }): Promise<FrameTransport> }, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote" }): Promise<SelectorAuthorizationClient>;
+
+export declare function resolveRightsOperator(machine: { resolveService(contract: string, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote"; waitMs?: number }): Promise<FrameTransport> }, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote" }): Promise<AuthorizationOperatorClient>;
+
+export declare function resolveRightsOperatorV2(machine: { resolveService(contract: string, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote"; waitMs?: number }): Promise<FrameTransport> }, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote" }): Promise<SelectorAuthorizationOperatorClient>;
+
 export declare const resourceActions: readonly ["abstraction.storage/content.read", "abstraction.storage/content.write", "abstraction.job/acceptance.submit", "abstraction.job/acceptance.cancel", "abstraction.config/user.replace", "abstraction.logging/history.read", "abstraction.model/lookup", "abstraction.router/inventory.read", "abstraction.router/route", "abstraction.storage/content.observe", "abstraction.storage/content.remove"];
+
+export declare const rightsAuthorizationContract: "abstraction.rights/authorization@1";
+
+export declare const rightsAuthorizationV2Contract: "abstraction.rights/authorization@2";
+
+export declare const rightsOperatorContract: "abstraction.rights/operator@1";
+
+export declare const rightsOperatorV2Contract: "abstraction.rights/operator@2";
 
 export declare const toJson: <K extends keyof JsonRecords>(kind: K, value: JsonRecords[K]) => Uint8Array;
 

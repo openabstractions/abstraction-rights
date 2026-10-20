@@ -228,8 +228,10 @@ func TestRevisionCASRetryErrorsAndExpiry(t *testing.T) {
 	if read().Order.Sequence != initial.Order.Sequence {
 		t.Fatal("failed edit minted commit")
 	}
+	// A writer outside cas's lock fails the edit once; the next edit runs on
+	// the committed head (ruling 49.2).
 	runs := 0
-	if e = p.change(func(data []byte) ([]byte, error) {
+	edit := func(data []byte) ([]byte, error) {
 		runs++
 		if runs == 1 {
 			f, _ := p.decodeDecision(data)
@@ -245,11 +247,15 @@ func TestRevisionCASRetryErrorsAndExpiry(t *testing.T) {
 		}
 		f.AppliedOperatorAnswers = []string{strings.Repeat("a", 32)}
 		return json.Marshal(f)
-	}); e != nil {
+	}
+	if e = p.change(edit); !errors.Is(e, ErrDecisionWrittenOutsideLock) {
+		t.Fatal(e)
+	}
+	if e = p.change(edit); e != nil {
 		t.Fatal(e)
 	}
 	if runs != 2 || read().Order.Sequence != 6 {
-		t.Fatal("retry did not use committed head", runs, read().Order)
+		t.Fatal("the next edit did not use the committed head", runs, read().Order)
 	}
 	now := time.Now().UTC()
 	p.Clock = func() time.Time { return now }

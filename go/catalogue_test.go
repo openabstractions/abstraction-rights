@@ -2,16 +2,107 @@ package rights
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
+
+func TestCatalogueEditOwnsPreparationAndReport(t *testing.T) {
+	p, _, now := clocked(t, decisionAction)
+	s := subject(t)
+	const existing, added = "lifetime/existing", "lifetime/added"
+	if err := p.RegisterAction(existing); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Set(s, existing, "resource", false); err != nil {
+		t.Fatal(err)
+	}
+	before, err := p.OperatorSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	reporting, reported := make(chan struct{}), make(chan struct{})
+	var reportStarted atomic.Bool
+	remove := p.OnChangeChecked(func() error {
+		if !reportStarted.CompareAndSwap(false, true) {
+			return errors.New("unexpected additional report")
+		}
+		close(reporting)
+		select {
+		case <-reported:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	defer remove()
+	preparing, proceed := make(chan struct{}), make(chan struct{})
+	var preparationStarted atomic.Bool
+	p.Clock = func() time.Time {
+		if preparationStarted.CompareAndSwap(false, true) {
+			close(preparing)
+			select {
+			case <-proceed:
+			case <-ctx.Done():
+			}
+		}
+		return *now
+	}
+	result := make(chan error, 1)
+	go func() {
+		edit, err := p.EditAction(before.Revision, added, true, s, func() error { return nil })
+		if err == nil && edit.Outcome != wire.ActionEditOutcomeApplied {
+			err = fmt.Errorf("catalogue registration = %v", edit.Outcome)
+		}
+		result <- err
+	}()
+	select {
+	case <-preparing:
+	case <-ctx.Done():
+		t.Fatal("the catalogue edit did not reach preparation")
+	}
+	drained := p.lifetime.sealWork()
+	assertDecisionLifetimeDrained(t, drained, false)
+	authorize := func() error { return errors.New("late catalogue edit reached the save") }
+	for _, actor := range []wire.Subject{s, {}} {
+		late, err := p.EditAction(before.Revision, existing, false, actor, authorize)
+		if late.Outcome != wire.ActionEditOutcomeUnavailable || !errors.Is(err, errDecisionPolicyClosing) {
+			t.Fatalf("late catalogue edit = %v, %v", late.Outcome, err)
+		}
+	}
+	close(proceed)
+	select {
+	case <-reporting:
+	case <-ctx.Done():
+		t.Fatal("the catalogue edit did not start reporting")
+	}
+	assertDecisionLifetimeDrained(t, drained, false)
+	close(reported)
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the catalogue edit did not finish")
+	}
+	assertDecisionLifetimeDrained(t, drained, true)
+	after, err := p.OperatorSnapshot()
+	if err != nil || !slices.Contains(after.Catalog, existing) || !slices.Contains(after.Catalog, added) || !slices.Equal(after.Rules, before.Rules) {
+		t.Fatalf("catalogue or rules changed unexpectedly: %+v, %v", after, err)
+	}
+}
 
 func clocked(t *testing.T, seed ...string) (*DecisionPolicy, string, *time.Time) {
 	t.Helper()

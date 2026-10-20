@@ -2,9 +2,15 @@
 
 package api
 
+import oa_type_alias "github.com/openabstractions/abstraction-rights/go/abstraction/rights/refusal"
+
 import "time"
 
 import "runtime/debug"
+
+import "log/slog"
+
+import "context"
 
 type Raw = string
 
@@ -199,6 +205,22 @@ func encList[T any](out []byte, v []T, depth int, enc func([]byte, *T, int) []by
 	return append(out, ']')
 }
 
+func oaAliasRefusal(err error, offset int) error {
+	if e, ok := err.(*oa_type_alias.Refusal); ok {
+		return &Refusal{Word: e.Word, Offset: offset + e.Offset}
+	}
+	return err
+}
+
+func oaRecoverAliasRefusal() {
+	if p := recover(); p != nil {
+		if e, ok := p.(error); ok {
+			panic(oaAliasRefusal(e, 0))
+		}
+		panic(p)
+	}
+}
+
 // DecisionOutcome is a closed vocabulary. Its numeric values are private implementation
 // tags; String and ParseDecisionOutcome preserve the exact wire words.
 type DecisionOutcome uint32
@@ -326,245 +348,47 @@ func (v DecisionOutcome) Known() bool {
 	return ok
 }
 
-// RefusalSource is an open vocabulary: a reader keeps a word it has never heard, so
-// a value may be none of the constants below. RefusalSource(word) and string(v)
-// convert between the raw word and the vocabulary.
-type RefusalSource string
+type RefusalSource = oa_type_alias.RefusalSource
 
 const (
-	RefusalSourceRights      RefusalSource = "rights"
-	RefusalSourceCredentials RefusalSource = "credentials"
-	RefusalSourceLicense     RefusalSource = "license"
-	RefusalSourceTerms       RefusalSource = "terms"
-	RefusalSourceIdentity    RefusalSource = "identity"
-	RefusalSourceOS          RefusalSource = "os"
+	RefusalSourceRights      RefusalSource = oa_type_alias.RefusalSourceRights
+	RefusalSourceCredentials RefusalSource = oa_type_alias.RefusalSourceCredentials
+	RefusalSourceLicense     RefusalSource = oa_type_alias.RefusalSourceLicense
+	RefusalSourceTerms       RefusalSource = oa_type_alias.RefusalSourceTerms
+	RefusalSourceIdentity    RefusalSource = oa_type_alias.RefusalSourceIdentity
+	RefusalSourceOS          RefusalSource = oa_type_alias.RefusalSourceOS
 )
 
-// RefusalSourceValues returns every member of RefusalSource in declaration order, in a new slice.
-func RefusalSourceValues() []RefusalSource {
-	return []RefusalSource{RefusalSourceRights, RefusalSourceCredentials, RefusalSourceLicense, RefusalSourceTerms, RefusalSourceIdentity, RefusalSourceOS}
-}
+func RefusalSourceValues() []RefusalSource { return oa_type_alias.RefusalSourceValues() }
 
-// IsKnown reports whether v is a declared member of RefusalSource.
-func (v RefusalSource) IsKnown() bool { return v.Known() }
-
-// Known reports whether v is a member of RefusalSource.
-func (v RefusalSource) Known() bool {
-	switch v {
-	case RefusalSourceRights, RefusalSourceCredentials, RefusalSourceLicense, RefusalSourceTerms, RefusalSourceIdentity, RefusalSourceOS:
-		return true
-	}
-	return false
-}
-
-// RefusalDecision is a closed vocabulary. Its numeric values are private implementation
-// tags; String and ParseRefusalDecision preserve the exact wire words.
-type RefusalDecision uint32
+// RefusalDecision aliases the canonical enum. Its text and JSON methods return
+// the leaf package's *Refusal. Named record codecs return this package's *Refusal.
+type RefusalDecision = oa_type_alias.RefusalDecision
 
 const (
-	RefusalDecisionDenied     RefusalDecision = 1
-	RefusalDecisionNotGranted RefusalDecision = 2
-	RefusalDecisionPersonOnly RefusalDecision = 3
+	RefusalDecisionDenied     RefusalDecision = oa_type_alias.RefusalDecisionDenied
+	RefusalDecisionNotGranted RefusalDecision = oa_type_alias.RefusalDecisionNotGranted
+	RefusalDecisionPersonOnly RefusalDecision = oa_type_alias.RefusalDecisionPersonOnly
 )
 
-// String returns v's exact wire word, or the empty string for an invalid value.
-func (v RefusalDecision) String() string {
-	word, _ := v.WireName()
-	return word
-}
+func RefusalDecisionValues() []RefusalDecision { return oa_type_alias.RefusalDecisionValues() }
 
-// WireName returns v's exact wire word and whether v names a member.
-func (v RefusalDecision) WireName() (string, bool) {
-	switch v {
-	case RefusalDecisionDenied:
-		return "denied", true
-	case RefusalDecisionNotGranted:
-		return "not_granted", true
-	case RefusalDecisionPersonOnly:
-		return "person_only", true
-	}
-	return "", false
-}
-
-// ParseRefusalDecision returns the member named by an exact wire word.
 func ParseRefusalDecision(word string) (RefusalDecision, bool) {
-	switch word {
-	case "denied":
-		return RefusalDecisionDenied, true
-	case "not_granted":
-		return RefusalDecisionNotGranted, true
-	case "person_only":
-		return RefusalDecisionPersonOnly, true
-	}
-	return RefusalDecision(0), false
+	return oa_type_alias.ParseRefusalDecision(word)
 }
 
-// MarshalText preserves the member's exact wire word for standard text users,
-// including JSON object keys. Invalid and zero values are refused.
-func (v RefusalDecision) MarshalText() ([]byte, error) {
-	word, ok := v.WireName()
-	if !ok {
-		return nil, &Refusal{Word: "bad_enum", Offset: 0}
-	}
-	return []byte(word), nil
-}
-
-// UnmarshalText accepts an exact wire word and refuses unknown text.
-func (v *RefusalDecision) UnmarshalText(text []byte) error {
-	word, ok := ParseRefusalDecision(string(text))
-	if !ok {
-		return &Refusal{Word: "bad_enum", Offset: 0}
-	}
-	*v = word
-	return nil
-}
-
-// MarshalJSON keeps closed vocabularies as JSON strings rather than their
-// private numeric implementation tags.
-func (v RefusalDecision) MarshalJSON() ([]byte, error) {
-	word, ok := v.WireName()
-	if !ok {
-		return nil, &Refusal{Word: "bad_enum", Offset: 0}
-	}
-	return esc(nil, word), nil
-}
-
-// UnmarshalJSON accepts only an exact JSON string member. Numbers, null and
-// unknown strings are refused by the same codec rules as generated records.
-func (v *RefusalDecision) UnmarshalJSON(data []byte) error {
-	r := reader{buf: data}
-	r.ws()
-	word, err := r.str()
-	if err != nil {
-		return err
-	}
-	r.ws()
-	if r.pos != len(r.buf) {
-		return r.refuse("trailing_bytes")
-	}
-	parsed, ok := ParseRefusalDecision(word)
-	if !ok {
-		return r.refuse("bad_enum")
-	}
-	*v = parsed
-	return nil
-}
-
-// RefusalDecisionValues returns every member of RefusalDecision in declaration order, in a new slice.
-func RefusalDecisionValues() []RefusalDecision {
-	return []RefusalDecision{RefusalDecisionDenied, RefusalDecisionNotGranted, RefusalDecisionPersonOnly}
-}
-
-// IsKnown reports whether v is a declared member of RefusalDecision.
-func (v RefusalDecision) IsKnown() bool { return v.Known() }
-
-// Known reports whether v is a member of RefusalDecision.
-func (v RefusalDecision) Known() bool {
-	_, ok := v.WireName()
-	return ok
-}
-
-// RefusalAsk is a closed vocabulary. Its numeric values are private implementation
-// tags; String and ParseRefusalAsk preserve the exact wire words.
-type RefusalAsk uint32
+// RefusalAsk aliases the canonical enum. Its text and JSON methods return
+// the leaf package's *Refusal. Named record codecs return this package's *Refusal.
+type RefusalAsk = oa_type_alias.RefusalAsk
 
 const (
-	RefusalAskAvailable RefusalAsk = 1
-	RefusalAskNone      RefusalAsk = 2
+	RefusalAskAvailable RefusalAsk = oa_type_alias.RefusalAskAvailable
+	RefusalAskNone      RefusalAsk = oa_type_alias.RefusalAskNone
 )
 
-// String returns v's exact wire word, or the empty string for an invalid value.
-func (v RefusalAsk) String() string {
-	word, _ := v.WireName()
-	return word
-}
+func RefusalAskValues() []RefusalAsk { return oa_type_alias.RefusalAskValues() }
 
-// WireName returns v's exact wire word and whether v names a member.
-func (v RefusalAsk) WireName() (string, bool) {
-	switch v {
-	case RefusalAskAvailable:
-		return "available", true
-	case RefusalAskNone:
-		return "none", true
-	}
-	return "", false
-}
-
-// ParseRefusalAsk returns the member named by an exact wire word.
-func ParseRefusalAsk(word string) (RefusalAsk, bool) {
-	switch word {
-	case "available":
-		return RefusalAskAvailable, true
-	case "none":
-		return RefusalAskNone, true
-	}
-	return RefusalAsk(0), false
-}
-
-// MarshalText preserves the member's exact wire word for standard text users,
-// including JSON object keys. Invalid and zero values are refused.
-func (v RefusalAsk) MarshalText() ([]byte, error) {
-	word, ok := v.WireName()
-	if !ok {
-		return nil, &Refusal{Word: "bad_enum", Offset: 0}
-	}
-	return []byte(word), nil
-}
-
-// UnmarshalText accepts an exact wire word and refuses unknown text.
-func (v *RefusalAsk) UnmarshalText(text []byte) error {
-	word, ok := ParseRefusalAsk(string(text))
-	if !ok {
-		return &Refusal{Word: "bad_enum", Offset: 0}
-	}
-	*v = word
-	return nil
-}
-
-// MarshalJSON keeps closed vocabularies as JSON strings rather than their
-// private numeric implementation tags.
-func (v RefusalAsk) MarshalJSON() ([]byte, error) {
-	word, ok := v.WireName()
-	if !ok {
-		return nil, &Refusal{Word: "bad_enum", Offset: 0}
-	}
-	return esc(nil, word), nil
-}
-
-// UnmarshalJSON accepts only an exact JSON string member. Numbers, null and
-// unknown strings are refused by the same codec rules as generated records.
-func (v *RefusalAsk) UnmarshalJSON(data []byte) error {
-	r := reader{buf: data}
-	r.ws()
-	word, err := r.str()
-	if err != nil {
-		return err
-	}
-	r.ws()
-	if r.pos != len(r.buf) {
-		return r.refuse("trailing_bytes")
-	}
-	parsed, ok := ParseRefusalAsk(word)
-	if !ok {
-		return r.refuse("bad_enum")
-	}
-	*v = parsed
-	return nil
-}
-
-// RefusalAskValues returns every member of RefusalAsk in declaration order, in a new slice.
-func RefusalAskValues() []RefusalAsk {
-	return []RefusalAsk{RefusalAskAvailable, RefusalAskNone}
-}
-
-// IsKnown reports whether v is a declared member of RefusalAsk.
-func (v RefusalAsk) IsKnown() bool { return v.Known() }
-
-// Known reports whether v is a member of RefusalAsk.
-func (v RefusalAsk) Known() bool {
-	_, ok := v.WireName()
-	return ok
-}
+func ParseRefusalAsk(word string) (RefusalAsk, bool) { return oa_type_alias.ParseRefusalAsk(word) }
 
 // PolicyPageOutcome is a closed vocabulary. Its numeric values are private implementation
 // tags; String and ParsePolicyPageOutcome preserve the exact wire words.
@@ -1982,11 +1806,12 @@ const (
 	ServiceErrorCodeUnknownService ServiceErrorCode = "unknown_service"
 	ServiceErrorCodeUnknownMethod  ServiceErrorCode = "unknown_method"
 	ServiceErrorCodeWrongMode      ServiceErrorCode = "wrong_mode"
+	ServiceErrorCodeInternal       ServiceErrorCode = "internal"
 )
 
 // ServiceErrorCodeValues returns every member of ServiceErrorCode in declaration order, in a new slice.
 func ServiceErrorCodeValues() []ServiceErrorCode {
-	return []ServiceErrorCode{ServiceErrorCodeHandlerError, ServiceErrorCodeInvalidResult, ServiceErrorCodeUnknownVersion, ServiceErrorCodeUnknownService, ServiceErrorCodeUnknownMethod, ServiceErrorCodeWrongMode}
+	return []ServiceErrorCode{ServiceErrorCodeHandlerError, ServiceErrorCodeInvalidResult, ServiceErrorCodeUnknownVersion, ServiceErrorCodeUnknownService, ServiceErrorCodeUnknownMethod, ServiceErrorCodeWrongMode, ServiceErrorCodeInternal}
 }
 
 // IsKnown reports whether v is a declared member of ServiceErrorCode.
@@ -1995,7 +1820,7 @@ func (v ServiceErrorCode) IsKnown() bool { return v.Known() }
 // Known reports whether v is a member of ServiceErrorCode.
 func (v ServiceErrorCode) Known() bool {
 	switch v {
-	case ServiceErrorCodeHandlerError, ServiceErrorCodeInvalidResult, ServiceErrorCodeUnknownVersion, ServiceErrorCodeUnknownService, ServiceErrorCodeUnknownMethod, ServiceErrorCodeWrongMode:
+	case ServiceErrorCodeHandlerError, ServiceErrorCodeInvalidResult, ServiceErrorCodeUnknownVersion, ServiceErrorCodeUnknownService, ServiceErrorCodeUnknownMethod, ServiceErrorCodeWrongMode, ServiceErrorCodeInternal:
 		return true
 	}
 	return false
@@ -2588,6 +2413,8 @@ var KnownRights = []string{"awake"}
 
 var RefusalCodes = []string{"internal", "invalid_request", "caller_refused", "unknown_operation", "not_administrator", "pending", "denied", "denied_permanently", "unsupported_hold", "platform_refused", "unknown_app", "unknown_right", "not_granted", "bad_secret", "bad_token"}
 
+const LegacyExactResourceProfile = "abstraction.rights/legacy-exact-string@1"
+
 var ResourceActions = []string{"abstraction.storage/content.read", "abstraction.storage/content.write", "abstraction.job/acceptance.submit", "abstraction.job/acceptance.cancel", "abstraction.config/user.replace", "abstraction.logging/history.read", "abstraction.model/lookup", "abstraction.router/inventory.read", "abstraction.router/route", "abstraction.storage/content.observe", "abstraction.storage/content.remove"}
 
 // Deprecated native token-service request descriptor. Removal is scheduled for
@@ -2650,8 +2477,11 @@ type ResponseMetadata struct {
 
 // [Subject](https://openabstractions.github.io/reference.html#concept-rights.subject):
 // Receiving policy account and program target. Native programs use the shared
-// absolute-path/MSIX grammar; the distinct remote kind is remote:<64 lowercase
-// hex leaf-SPKI-SHA256> from the shared live-pin mapping. Remote targets match
+// absolute-path/MSIX grammar; a signed application's rules name
+// publisher:<publisher>/<product> (RIGHTS-A8), which a decision uses for a
+// caller whose bound code proves that publisher and which never acts as native
+// authority; the distinct remote kind is remote:<64 lowercase hex
+// leaf-SPKI-SHA256> from the shared live-pin mapping. Remote targets match
 // exact account/token/action/resource only, with no defaults, wildcard
 // selectors or native operator authority. This serialized subject is an
 // assertion by an explicitly authorized native enforcement point, contains no
@@ -2695,15 +2525,7 @@ type RevisionDecision struct {
 // include config@2, messages@1, registry@3, endpoint@2 and chat@3, declared in
 // config.thrift, messages.thrift, registration.thrift and inference.thrift.
 // Other services adopt it in their scheduled versions.
-type RefusalDetail struct {
-	Source       RefusalSource
-	Decision     RefusalDecision
-	Ask          RefusalAsk
-	Action       string
-	Question     string
-	Credential   string
-	RetryAfterMs int64
-}
+type RefusalDetail = oa_type_alias.RefusalDetail
 
 // One exact policy rule. Subject is the administrative target, never caller
 // proof. Account is 1..128 UTF-8 bytes; program is a normalized absolute path
@@ -2931,6 +2753,22 @@ type DefaultPage struct {
 	Outcome  PolicyPageOutcome
 	Revision string
 	Defaults []AccountDefault
+}
+
+// One default compiled into the answering rights engine. The name identifies
+// the policy, the action and resource name its target form, and every decision
+// supplies its own proof. A compiled default has no switch.
+type CompiledDefault struct {
+	Name     string
+	Action   string
+	Resource string
+}
+
+// The answering engine's compiled defaults, sorted by name. A page may be
+// empty. Refusals carry no defaults.
+type CompiledDefaultPage struct {
+	Outcome  PolicyPageOutcome
+	Defaults []CompiledDefault
 }
 
 // applied and conflict carry the revision and the named default's current state
@@ -3363,6 +3201,9 @@ type oaAuthorizationOperatorExplainForArguments struct {
 	Resource string
 }
 
+type oaAuthorizationOperatorListCompiledDefaultsArguments struct {
+}
+
 type oaAuthorizationOperatorListDefaultsArguments struct {
 }
 
@@ -3462,6 +3303,7 @@ type oaServiceFrame struct {
 	Service   string
 	Method    string
 	Arguments Raw
+	TimeoutMs *int64
 }
 
 type oaServiceReply struct {
@@ -3547,6 +3389,10 @@ type oaAuthorizationOperatorRetireActionResult struct {
 
 type oaAuthorizationOperatorExplainForResult struct {
 	Value DecisionExplanation
+}
+
+type oaAuthorizationOperatorListCompiledDefaultsResult struct {
+	Value CompiledDefaultPage
 }
 
 type oaAuthorizationOperatorListDefaultsResult struct {
@@ -4599,6 +4445,78 @@ func encDefaultPage(out []byte, v *DefaultPage, depth int) []byte {
 	out = esc(out, "defaults")
 	out = append(out, ':', ' ')
 	out = encList(out, v.Defaults, depth+1, encAccountDefault)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encCompiledDefault(out []byte, v *CompiledDefault, depth int) []byte {
+	if n := len(v.Name); n < 1 || n > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Name {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.Action); n < 1 || n > 128 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Action {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.Resource); n < 1 || n > 1024 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Resource {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "name")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Name)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "action")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Action)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "resource")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Resource)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encCompiledDefaultPage(out []byte, v *CompiledDefaultPage, depth int) []byte {
+	if n := len(v.Defaults); n > 32 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if !(v.Outcome).Known() {
+		panic(&Refusal{Word: "bad_enum", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "outcome")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Outcome.String())
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "defaults")
+	out = append(out, ':', ' ')
+	out = encList(out, v.Defaults, depth+1, encCompiledDefault)
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -6375,6 +6293,11 @@ func encOAAuthorizationOperatorExplainForArguments(out []byte, v *oaAuthorizatio
 	return append(out, '}')
 }
 
+func encOAAuthorizationOperatorListCompiledDefaultsArguments(out []byte, v *oaAuthorizationOperatorListCompiledDefaultsArguments, depth int) []byte {
+	out = append(out, '{')
+	return append(out, '}')
+}
+
 func encOAAuthorizationOperatorListDefaultsArguments(out []byte, v *oaAuthorizationOperatorListDefaultsArguments, depth int) []byte {
 	out = append(out, '{')
 	return append(out, '}')
@@ -6764,6 +6687,14 @@ func encOAServiceFrame(out []byte, v *oaServiceFrame, depth int) []byte {
 	out = esc(out, "arguments")
 	out = append(out, ':', ' ')
 	out = append(out, v.Arguments...)
+	if v.TimeoutMs != nil {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "timeout_ms")
+		out = append(out, ':', ' ')
+		out = num(out, *v.TimeoutMs)
+	}
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -7038,6 +6969,18 @@ func encOAAuthorizationOperatorExplainForResult(out []byte, v *oaAuthorizationOp
 	out = esc(out, "value")
 	out = append(out, ':', ' ')
 	out = encDecisionExplanation(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAAuthorizationOperatorListCompiledDefaultsResult(out []byte, v *oaAuthorizationOperatorListCompiledDefaultsResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encCompiledDefaultPage(out, &v.Value, depth+1)
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -8771,161 +8714,6 @@ func (r *reader) decodeRevisionDecision() (*RevisionDecision, error) {
 	return v, nil
 }
 
-func (r *reader) decodeRefusalDetail() (*RefusalDetail, error) {
-	if r.at() != '{' {
-		return nil, r.refuse("wrong_type")
-	}
-	if err := r.enter(); err != nil {
-		return nil, err
-	}
-	r.pos++
-	v := &RefusalDetail{}
-	var unknownKeys map[string]bool
-	var seen uint32
-	r.ws()
-	if r.at() != '}' {
-		for {
-			r.ws()
-			if r.at() != '"' {
-				return nil, r.refuse("malformed")
-			}
-			key, err := r.str()
-			if err != nil {
-				return nil, err
-			}
-			r.ws()
-			if r.at() != ':' {
-				return nil, r.refuse("malformed")
-			}
-			r.pos++
-			r.ws()
-			switch key {
-			case "source":
-				if seen&1 != 0 {
-					return nil, r.refuse("duplicate_field")
-				}
-				seen |= 1
-				x, err := r.str()
-				if err != nil {
-					return nil, err
-				}
-				v.Source = RefusalSource(x)
-			case "decision":
-				if seen&2 != 0 {
-					return nil, r.refuse("duplicate_field")
-				}
-				seen |= 2
-				x, err := r.str()
-				if err != nil {
-					return nil, err
-				}
-				word, ok := ParseRefusalDecision(x)
-				if !ok {
-					return nil, r.refuse("bad_enum")
-				}
-				v.Decision = word
-			case "ask":
-				if seen&4 != 0 {
-					return nil, r.refuse("duplicate_field")
-				}
-				seen |= 4
-				x, err := r.str()
-				if err != nil {
-					return nil, err
-				}
-				word, ok := ParseRefusalAsk(x)
-				if !ok {
-					return nil, r.refuse("bad_enum")
-				}
-				v.Ask = word
-			case "action":
-				if seen&8 != 0 {
-					return nil, r.refuse("duplicate_field")
-				}
-				seen |= 8
-				x, err := r.str()
-				if err != nil {
-					return nil, err
-				}
-				v.Action = x
-			case "question":
-				if seen&16 != 0 {
-					return nil, r.refuse("duplicate_field")
-				}
-				seen |= 16
-				x, err := r.str()
-				if err != nil {
-					return nil, err
-				}
-				v.Question = x
-			case "credential":
-				if seen&32 != 0 {
-					return nil, r.refuse("duplicate_field")
-				}
-				seen |= 32
-				x, err := r.str()
-				if err != nil {
-					return nil, err
-				}
-				v.Credential = x
-			case "retry_after_ms":
-				if seen&64 != 0 {
-					return nil, r.refuse("duplicate_field")
-				}
-				seen |= 64
-				x, err := r.integer(-9223372036854775808, 9223372036854775807)
-				if err != nil {
-					return nil, err
-				}
-				v.RetryAfterMs = x
-			default:
-				if unknownKeys[key] {
-					return nil, r.refuse("duplicate_key")
-				}
-				if unknownKeys == nil {
-					unknownKeys = map[string]bool{}
-				}
-				unknownKeys[key] = true
-				if err := r.skipValue(); err != nil {
-					return nil, err
-				}
-			}
-			r.ws()
-			if r.at() != ',' {
-				break
-			}
-			r.pos++
-		}
-	}
-	if r.at() != '}' {
-		return nil, r.refuse("malformed")
-	}
-	r.pos++
-	r.depth--
-	if seen&7 != 7 {
-		return nil, r.refuse("missing_field")
-	}
-	if n := len(v.Action); n != 0 && (n < 1 || n > 128) {
-		return nil, r.refuse("bad_value")
-	}
-	if n := len(v.Question); n != 0 && (n < 1 || n > 128) {
-		return nil, r.refuse("bad_value")
-	}
-	if n := len(v.Credential); n != 0 && (n < 1 || n > 64) {
-		return nil, r.refuse("bad_value")
-	}
-	if v.RetryAfterMs < 0 || v.RetryAfterMs > 86400000 {
-		return nil, r.refuse("bad_value")
-	}
-	if !(v.Decision).Known() {
-		return nil, r.refuse("bad_enum")
-	}
-	if !(v.Ask).Known() {
-		return nil, r.refuse("bad_enum")
-	}
-	return v, nil
-}
-
 func (r *reader) decodePolicyRule() (*PolicyRule, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -10430,6 +10218,208 @@ func (r *reader) decodeDefaultPage() (*DefaultPage, error) {
 	r.depth--
 	if seen&7 != 7 {
 		return nil, r.refuse("missing_field")
+	}
+	if !(v.Outcome).Known() {
+		return nil, r.refuse("bad_enum")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeCompiledDefault() (*CompiledDefault, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &CompiledDefault{}
+	var unknownKeys map[string]bool
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "name":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Name = x
+			case "action":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Action = x
+			case "resource":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Resource = x
+			default:
+				if unknownKeys[key] {
+					return nil, r.refuse("duplicate_key")
+				}
+				if unknownKeys == nil {
+					unknownKeys = map[string]bool{}
+				}
+				unknownKeys[key] = true
+				if err := r.skipValue(); err != nil {
+					return nil, err
+				}
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&7 != 7 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Name); n < 1 || n > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Name {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.Action); n < 1 || n > 128 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Action {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.Resource); n < 1 || n > 1024 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Resource {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	return v, nil
+}
+
+func (r *reader) decodeCompiledDefaultPage() (*CompiledDefaultPage, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &CompiledDefaultPage{}
+	var unknownKeys map[string]bool
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "outcome":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				word, ok := ParsePolicyPageOutcome(x)
+				if !ok {
+					return nil, r.refuse("bad_enum")
+				}
+				v.Outcome = word
+			case "defaults":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := decodeList(r, (*reader).decodeCompiledDefault)
+				if err != nil {
+					return nil, err
+				}
+				v.Defaults = x
+			default:
+				if unknownKeys[key] {
+					return nil, r.refuse("duplicate_key")
+				}
+				if unknownKeys == nil {
+					unknownKeys = map[string]bool{}
+				}
+				unknownKeys[key] = true
+				if err := r.skipValue(); err != nil {
+					return nil, err
+				}
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&3 != 3 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Defaults); n > 32 {
+		return nil, r.refuse("bad_value")
 	}
 	if !(v.Outcome).Known() {
 		return nil, r.refuse("bad_enum")
@@ -14955,6 +14945,42 @@ func (r *reader) decodeOAAuthorizationOperatorExplainForArguments() (*oaAuthoriz
 	return v, nil
 }
 
+func (r *reader) decodeOAAuthorizationOperatorListCompiledDefaultsArguments() (*oaAuthorizationOperatorListCompiledDefaultsArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaAuthorizationOperatorListCompiledDefaultsArguments{}
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			_ = key
+			return nil, r.refuse("unknown_field")
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	return v, nil
+}
+
 func (r *reader) decodeOAAuthorizationOperatorListDefaultsArguments() (*oaAuthorizationOperatorListDefaultsArguments, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -16293,6 +16319,16 @@ func (r *reader) decodeOAServiceFrame() (*oaServiceFrame, error) {
 					return nil, err
 				}
 				v.Arguments = x
+			case "timeout_ms":
+				if seen&16 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 16
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.TimeoutMs = &x
 			default:
 				return nil, r.refuse("unknown_field")
 			}
@@ -17519,6 +17555,65 @@ func (r *reader) decodeOAAuthorizationOperatorExplainForResult() (*oaAuthorizati
 				}
 				seen |= 1
 				x, err := r.decodeDecisionExplanation()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOAAuthorizationOperatorListCompiledDefaultsResult() (*oaAuthorizationOperatorListCompiledDefaultsResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaAuthorizationOperatorListCompiledDefaultsResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeCompiledDefaultPage()
 				if err != nil {
 					return nil, err
 				}
@@ -18795,6 +18890,20 @@ func ToJSON(v any) (out []byte, err error) {
 			return nil, &Refusal{Word: "wrong_type"}
 		}
 		return encDefaultPage(nil, v, 0), nil
+	case CompiledDefault:
+		return encCompiledDefault(nil, &v, 0), nil
+	case *CompiledDefault:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encCompiledDefault(nil, v, 0), nil
+	case CompiledDefaultPage:
+		return encCompiledDefaultPage(nil, &v, 0), nil
+	case *CompiledDefaultPage:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encCompiledDefaultPage(nil, v, 0), nil
 	case DefaultEdit:
 		return encDefaultEdit(nil, &v, 0), nil
 	case *DefaultEdit:
@@ -19330,6 +19439,34 @@ func FromJSON(data []byte, v any) error {
 		}
 		*p = *x
 		return nil
+	case *CompiledDefault:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeCompiledDefault()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
+	case *CompiledDefaultPage:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeCompiledDefaultPage()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
 	case *DefaultEdit:
 		if p == nil {
 			return &Refusal{Word: "wrong_type"}
@@ -19853,6 +19990,93 @@ func servicePayload(frame []byte) (*oaServiceFrame, error) {
 	return v, nil
 }
 
+// CallContext is the context a handler of frame runs under: parent, the
+// transport's call context, which ends when the caller's connection closes,
+// ending also when the caller's remaining time the envelope carries runs out
+// (timeout_ms, abstraction-ipc IPC-A1). A frame without timeout_ms keeps
+// parent's own deadline, the server's documented default.
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc) {
+	v, err := servicePayload(frame)
+	if err != nil {
+		return context.WithCancel(parent)
+	}
+	return callContext(parent, v)
+}
+
+// maxTimeoutMs is 100 years: a timeout_ms above it reads as absent (IPC-A1).
+const maxTimeoutMs = int64(100 * 365 * 24 * 3600 * 1000)
+
+func callContext(parent context.Context, v *oaServiceFrame) (context.Context, context.CancelFunc) {
+	if v.TimeoutMs == nil || *v.TimeoutMs > maxTimeoutMs {
+		return context.WithCancel(parent)
+	}
+	ms := *v.TimeoutMs
+	if ms < 0 {
+		ms = 0
+	}
+	return context.WithTimeout(parent, time.Duration(ms)*time.Millisecond)
+}
+
+// RetimedFrame is frame with its timeout_ms set to timeoutMs, or removed when
+// timeoutMs is nil, for a relay that forwards a frame it received
+// (abstraction-ipc IPC-D2): the remainder to a peer that reads it, nothing to
+// one that did not advertise it (IPC-S6).
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				out = nil
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	v, err := servicePayload(frame)
+	if err != nil {
+		return nil, err
+	}
+	v.TimeoutMs = timeoutMs
+	out = encOAServiceFrame(nil, v, 0)
+	if _, err = servicePayload(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// exchangeTimed sends a client's frame. A transport whose peer reads
+// timeout_ms (IPC-S6) has it rebuilt with the call's remaining milliseconds
+// when it writes; any other transport sends frame as it is.
+func exchangeTimed(t interface{}, frame []byte, v oaServiceFrame) ([]byte, error) {
+	if x, ok := t.(interface {
+		ExchangeFrameTimed([]byte, func(int64) ([]byte, error)) ([]byte, error)
+	}); ok {
+		return x.ExchangeFrameTimed(frame, func(ms int64) (out []byte, err error) {
+			defer func() {
+				if p := recover(); p != nil {
+					if e, ok := p.(*Refusal); ok {
+						out = nil
+						err = e
+					} else {
+						panic(p)
+					}
+				}
+			}()
+			v.TimeoutMs = &ms
+			out = encOAServiceFrame(nil, &v, 0)
+			if _, err = servicePayload(out); err != nil {
+				return nil, err
+			}
+			return out, nil
+		})
+	}
+	x, ok := t.(interface{ ExchangeFrame([]byte) ([]byte, error) })
+	if !ok {
+		return nil, DispatchError("wrong_mode")
+	}
+	return x.ExchangeFrame(frame)
+}
+
 // ServiceName validates the request envelope and version for routing. The chosen
 // generated dispatcher validates service, method and typed arguments before use.
 func ServiceName(frame []byte) (string, error) {
@@ -19941,13 +20165,13 @@ func serviceReply(v *oaServiceFrame, payload Raw, err error) (frame []byte, outE
 	}()
 	reply := oaServiceReply{Version: 1, Service: v.Service, Method: v.Method, Ok: err == nil, Payload: payload}
 	if err != nil {
-		e := oaServiceError{Code: string(ServiceErrorCodeHandlerError), Message: "handler failed"}
+		e := oaServiceError{Code: string(ServiceErrorCodeInternal), Message: "handler failed"}
 		switch x := err.(type) {
 		case *ServiceError:
 			if x.Code != "" {
 				e.Code = string(x.Code)
+				e.Message = x.Message
 			}
-			e.Message = x.Message
 		case DispatchError:
 			e.Code = string(x)
 			e.Message = ""
@@ -19967,7 +20191,12 @@ func serviceReply(v *oaServiceFrame, payload Raw, err error) (frame []byte, outE
 	return frame, nil
 }
 
-// handlerPanic writes a recovered handler panic and its stack to standard error.
+// handlerPanicSlog is log/slog's handler as this package found it; a program
+// that replaces it receives handler panics (logging LOG-S18).
+var handlerPanicSlog = slog.Default().Handler()
+
+// handlerPanic writes a recovered handler panic and its stack to standard
+// error, and to the program's own slog handler when it installed one.
 func handlerPanic(service, method string, p interface{}) {
 	value := "a value that is neither a string nor an error"
 	func() {
@@ -19981,7 +20210,14 @@ func handlerPanic(service, method string, p interface{}) {
 			value = v.String()
 		}
 	}()
-	print(service, " ", method, ": handler panic: ", value, "\n", string(debug.Stack()))
+	stack := string(debug.Stack())
+	print(service, " ", method, ": handler panic: ", value, "\n", stack)
+	go func() {
+		defer func() { _ = recover() }()
+		if slog.Default().Handler() != handlerPanicSlog {
+			slog.Error("handler panic", "crash.kind", "panic", "crash.source", "dispatcher", "crash.service", service, "crash.method", method, "crash.value", value, "crash.stack", stack)
+		}
+	}()
 }
 
 // EndpointContract is abstraction.facade/endpoint@1, which every dispatcher
@@ -20099,6 +20335,18 @@ func ServeEndpoint(frame []byte, program, version string, services ...ServedServ
 
 // ServeEndpointWithChecks supplies one program-level observation list.
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error) {
+	return serveEndpoint(context.Background(), frame, program, version, checks, services...)
+}
+
+// ServeEndpointContext is ServeEndpoint under the transport's call context,
+// which ends when the caller's connection closes. Each service answers
+// through its ExchangeFrameContext, whose handler runs under ctx ending also
+// at the caller's timeout_ms.
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error) {
+	return serveEndpoint(ctx, frame, program, version, nil, services...)
+}
+
+func serveEndpoint(ctx context.Context, frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -20113,6 +20361,11 @@ func ServeEndpointWithChecks(frame []byte, program, version string, checks []End
 	for _, service := range services {
 		if service.ServiceContract() != v.Service {
 			continue
+		}
+		if exchanger, ok := service.(interface {
+			ExchangeFrameContext(context.Context, []byte) ([]byte, error)
+		}); ok {
+			return exchanger.ExchangeFrameContext(ctx, frame)
 		}
 		if exchanger, ok := service.(interface{ ExchangeFrame([]byte) ([]byte, error) }); ok {
 			return exchanger.ExchangeFrame(frame)
@@ -20193,7 +20446,7 @@ func ServeEndpointRemote(frame []byte, program, version string, admit func(contr
 		defer func() {
 			if p := recover(); p != nil {
 				handlerPanic(v.Service, v.Method+" admission", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}()
 		return admit(v.Service, v.Method, profile)
@@ -20255,6 +20508,63 @@ func RemoteMethodProfile(service interface{}, contract, method string) string {
 	return "local"
 }
 
+// contextTransport sends each frame under one context. A context already done
+// sends nothing; otherwise the frame goes through the transport's
+// ExchangeFrameContext or WriteFrameContext when it has them, as
+// listen.FrameClient does, or its ExchangeFrame or WriteFrame.
+type contextTransport struct {
+	transport interface{}
+	ctx       context.Context
+}
+
+func withContext(transport interface{}, ctx context.Context) contextTransport {
+	if c, ok := transport.(contextTransport); ok {
+		transport = c.transport
+	}
+	return contextTransport{transport: transport, ctx: ctx}
+}
+func (c contextTransport) ExchangeFrame(frame []byte) ([]byte, error) {
+	if err := c.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if t, ok := c.transport.(interface {
+		ExchangeFrameContext(context.Context, []byte) ([]byte, error)
+	}); ok {
+		return t.ExchangeFrameContext(c.ctx, frame)
+	}
+	t, ok := c.transport.(interface{ ExchangeFrame([]byte) ([]byte, error) })
+	if !ok {
+		return nil, DispatchError("wrong_mode")
+	}
+	return t.ExchangeFrame(frame)
+}
+func (c contextTransport) ExchangeFrameTimed(frame []byte, timed func(int64) ([]byte, error)) ([]byte, error) {
+	if err := c.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if t, ok := c.transport.(interface {
+		ExchangeFrameTimedContext(context.Context, []byte, func(int64) ([]byte, error)) ([]byte, error)
+	}); ok {
+		return t.ExchangeFrameTimedContext(c.ctx, frame, timed)
+	}
+	return c.ExchangeFrame(frame)
+}
+func (c contextTransport) WriteFrame(frame []byte) error {
+	if err := c.ctx.Err(); err != nil {
+		return err
+	}
+	if t, ok := c.transport.(interface {
+		WriteFrameContext(context.Context, []byte) error
+	}); ok {
+		return t.WriteFrameContext(c.ctx, frame)
+	}
+	t, ok := c.transport.(interface{ WriteFrame([]byte) error })
+	if !ok {
+		return DispatchError("wrong_mode")
+	}
+	return t.WriteFrame(frame)
+}
+
 type Authorization interface {
 	DecideForAtLeastRevision(subject Subject, action, resource, atLeastRevision string) (RevisionDecision, error)
 	ListActionDescriptions(cursor string, limit int64) (DescriptionPage, error)
@@ -20270,8 +20580,26 @@ func NewAuthorizationClient(t AuthorizationTransport) *AuthorizationClient {
 	return &AuthorizationClient{transport: t}
 }
 
-type AuthorizationDispatcher struct{ Handler Authorization }
+type AuthorizationDispatcher struct {
+	Handler Authorization
+	// HandlerFor, when set, makes the handler of each call, under a context that
+	// ends when the caller's connection closes or its timeout_ms runs out
+	// (CallContext). It answers in place of Handler.
+	HandlerFor func(ctx context.Context) Authorization
+}
 
+func (d *AuthorizationDispatcher) handler(ctx context.Context, v *oaServiceFrame) (Authorization, context.CancelFunc) {
+	if d.HandlerFor == nil {
+		return d.Handler, func() {}
+	}
+	ctx, cancel := callContext(ctx, v)
+	return d.HandlerFor(ctx), cancel
+}
+
+// WithContext returns a client that sends each call under ctx.
+func (c *AuthorizationClient) WithContext(ctx context.Context) *AuthorizationClient {
+	return &AuthorizationClient{transport: withContext(c.transport, ctx)}
+}
 func (d *AuthorizationDispatcher) RemoteMethodProfile(contract, method string) (string, bool) {
 	if contract == "abstraction.facade/endpoint@1" && method == "Describe" {
 		return "see", true
@@ -20311,7 +20639,7 @@ func (c *AuthorizationClient) DecideForAtLeastRevision(subject Subject, action, 
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -20353,7 +20681,7 @@ func (c *AuthorizationClient) ListActionDescriptions(cursor string, limit int64)
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -20395,7 +20723,7 @@ func (c *AuthorizationClient) Decide(action, resource string) (result Decision, 
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -20437,7 +20765,7 @@ func (c *AuthorizationClient) DecideFor(subject Subject, action, resource string
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -20516,7 +20844,16 @@ func (d *AuthorizationDispatcher) WriteFrame(frame []byte) error {
 		return DispatchError("unknown_method")
 	}
 }
+
+// ExchangeFrame answers one request frame outside any transport call.
 func (d *AuthorizationDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
+	return d.ExchangeFrameContext(context.Background(), frame)
+}
+
+// ExchangeFrameContext answers one request frame. ctx is the transport's call
+// context, which ends when the caller's connection closes; HandlerFor's handler
+// runs under it, ending also at the caller's timeout_ms.
+func (d *AuthorizationDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -20542,7 +20879,9 @@ func (d *AuthorizationDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeDecideForAtLeastRevision(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeDecideForAtLeastRevision(h, args)
 		return serviceReply(v, payload, err)
 	case "ListActionDescriptions":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -20555,7 +20894,9 @@ func (d *AuthorizationDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeListActionDescriptions(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeListActionDescriptions(h, args)
 		return serviceReply(v, payload, err)
 	case "Decide":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -20568,7 +20909,9 @@ func (d *AuthorizationDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeDecide(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeDecide(h, args)
 		return serviceReply(v, payload, err)
 	case "DecideFor":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -20581,13 +20924,15 @@ func (d *AuthorizationDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeDecideFor(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeDecideFor(h, args)
 		return serviceReply(v, payload, err)
 	default:
 		return serviceReply(v, "", DispatchError("unknown_method"))
 	}
 }
-func (d *AuthorizationDispatcher) invokeDecideForAtLeastRevision(args *oaAuthorizationDecideForAtLeastRevisionArguments) (payload Raw, err error) {
+func (d *AuthorizationDispatcher) invokeDecideForAtLeastRevision(h Authorization, args *oaAuthorizationDecideForAtLeastRevisionArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -20595,12 +20940,12 @@ func (d *AuthorizationDispatcher) invokeDecideForAtLeastRevision(args *oaAuthori
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/authorization@1", "DecideForAtLeastRevision", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result RevisionDecision
-	result, err = d.Handler.DecideForAtLeastRevision(args.Subject, args.Action, args.Resource, args.AtLeastRevision)
+	result, err = h.DecideForAtLeastRevision(args.Subject, args.Action, args.Resource, args.AtLeastRevision)
 	if err != nil {
 		return
 	}
@@ -20620,7 +20965,7 @@ func (d *AuthorizationDispatcher) invokeDecideForAtLeastRevision(args *oaAuthori
 	}
 	return
 }
-func (d *AuthorizationDispatcher) invokeListActionDescriptions(args *oaAuthorizationListActionDescriptionsArguments) (payload Raw, err error) {
+func (d *AuthorizationDispatcher) invokeListActionDescriptions(h Authorization, args *oaAuthorizationListActionDescriptionsArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -20628,12 +20973,12 @@ func (d *AuthorizationDispatcher) invokeListActionDescriptions(args *oaAuthoriza
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/authorization@1", "ListActionDescriptions", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result DescriptionPage
-	result, err = d.Handler.ListActionDescriptions(args.Cursor, args.Limit)
+	result, err = h.ListActionDescriptions(args.Cursor, args.Limit)
 	if err != nil {
 		return
 	}
@@ -20653,7 +20998,7 @@ func (d *AuthorizationDispatcher) invokeListActionDescriptions(args *oaAuthoriza
 	}
 	return
 }
-func (d *AuthorizationDispatcher) invokeDecide(args *oaAuthorizationDecideArguments) (payload Raw, err error) {
+func (d *AuthorizationDispatcher) invokeDecide(h Authorization, args *oaAuthorizationDecideArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -20661,12 +21006,12 @@ func (d *AuthorizationDispatcher) invokeDecide(args *oaAuthorizationDecideArgume
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/authorization@1", "Decide", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result Decision
-	result, err = d.Handler.Decide(args.Action, args.Resource)
+	result, err = h.Decide(args.Action, args.Resource)
 	if err != nil {
 		return
 	}
@@ -20686,7 +21031,7 @@ func (d *AuthorizationDispatcher) invokeDecide(args *oaAuthorizationDecideArgume
 	}
 	return
 }
-func (d *AuthorizationDispatcher) invokeDecideFor(args *oaAuthorizationDecideForArguments) (payload Raw, err error) {
+func (d *AuthorizationDispatcher) invokeDecideFor(h Authorization, args *oaAuthorizationDecideForArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -20694,12 +21039,12 @@ func (d *AuthorizationDispatcher) invokeDecideFor(args *oaAuthorizationDecideFor
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/authorization@1", "DecideFor", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result Decision
-	result, err = d.Handler.DecideFor(args.Subject, args.Action, args.Resource)
+	result, err = h.DecideFor(args.Subject, args.Action, args.Resource)
 	if err != nil {
 		return
 	}
@@ -20735,6 +21080,7 @@ type AuthorizationOperator interface {
 	RegisterAction(expectedRevision, action string) (ActionEdit, error)
 	RetireAction(expectedRevision, action string) (ActionEdit, error)
 	ExplainFor(subject Subject, action, resource string) (DecisionExplanation, error)
+	ListCompiledDefaults() (CompiledDefaultPage, error)
 	ListDefaults() (DefaultPage, error)
 	RequestChange(change PolicyChange, waitMs int64) (ChangeRequestState, error)
 	ObserveChangeRequest(id string, waitMs int64) (ChangeRequestState, error)
@@ -20752,8 +21098,26 @@ func NewAuthorizationOperatorClient(t AuthorizationOperatorTransport) *Authoriza
 	return &AuthorizationOperatorClient{transport: t}
 }
 
-type AuthorizationOperatorDispatcher struct{ Handler AuthorizationOperator }
+type AuthorizationOperatorDispatcher struct {
+	Handler AuthorizationOperator
+	// HandlerFor, when set, makes the handler of each call, under a context that
+	// ends when the caller's connection closes or its timeout_ms runs out
+	// (CallContext). It answers in place of Handler.
+	HandlerFor func(ctx context.Context) AuthorizationOperator
+}
 
+func (d *AuthorizationOperatorDispatcher) handler(ctx context.Context, v *oaServiceFrame) (AuthorizationOperator, context.CancelFunc) {
+	if d.HandlerFor == nil {
+		return d.Handler, func() {}
+	}
+	ctx, cancel := callContext(ctx, v)
+	return d.HandlerFor(ctx), cancel
+}
+
+// WithContext returns a client that sends each call under ctx.
+func (c *AuthorizationOperatorClient) WithContext(ctx context.Context) *AuthorizationOperatorClient {
+	return &AuthorizationOperatorClient{transport: withContext(c.transport, ctx)}
+}
 func (d *AuthorizationOperatorDispatcher) RemoteMethodProfile(contract, method string) (string, bool) {
 	if contract == "abstraction.facade/endpoint@1" && method == "Describe" {
 		return "see", true
@@ -20793,6 +21157,8 @@ func (d *AuthorizationOperatorDispatcher) RemoteMethodProfile(contract, method s
 		return "local", true
 	case "ExplainFor":
 		return "local", true
+	case "ListCompiledDefaults":
+		return "local", true
 	case "ListDefaults":
 		return "local", true
 	case "RequestChange":
@@ -20823,7 +21189,7 @@ func (c *AuthorizationOperatorClient) ObservePolicy(after string, waitMs int64) 
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -20886,7 +21252,7 @@ func (c *AuthorizationOperatorClient) RegisterDescribedAction(expectedRevision s
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -20928,7 +21294,7 @@ func (c *AuthorizationOperatorClient) ApplyFirstUseAllow(expectedRevision, quest
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -20970,7 +21336,7 @@ func (c *AuthorizationOperatorClient) ListPolicy(cursor string, limit int64) (re
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -21012,7 +21378,7 @@ func (c *AuthorizationOperatorClient) SetRule(expectedRevision string, rule Poli
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -21054,7 +21420,7 @@ func (c *AuthorizationOperatorClient) RevokeRule(expectedRevision string, subjec
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -21096,7 +21462,7 @@ func (c *AuthorizationOperatorClient) StopAnswerer(expectedRevision string, answ
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -21138,7 +21504,7 @@ func (c *AuthorizationOperatorClient) RevokeAnswerPermits(expectedRevision strin
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -21180,7 +21546,7 @@ func (c *AuthorizationOperatorClient) SetRuleFor(expectedRevision string, rule P
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -21222,7 +21588,7 @@ func (c *AuthorizationOperatorClient) SetRulesFor(expectedRevision string, rules
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -21264,7 +21630,7 @@ func (c *AuthorizationOperatorClient) ReadRule(subject Subject, action, resource
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -21306,7 +21672,7 @@ func (c *AuthorizationOperatorClient) RegisterAction(expectedRevision, action st
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -21348,7 +21714,7 @@ func (c *AuthorizationOperatorClient) RetireAction(expectedRevision, action stri
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -21390,7 +21756,7 @@ func (c *AuthorizationOperatorClient) ExplainFor(subject Subject, action, resour
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -21403,6 +21769,48 @@ func (c *AuthorizationOperatorClient) ExplainFor(subject Subject, action, resour
 	r.ws()
 	var decoded *oaAuthorizationOperatorExplainForResult
 	decoded, err = r.decodeOAAuthorizationOperatorExplainForResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
+}
+func (c *AuthorizationOperatorClient) ListCompiledDefaults() (result CompiledDefaultPage, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaAuthorizationOperatorListCompiledDefaultsArguments{}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.rights/operator@1", Method: "ListCompiledDefaults", Arguments: Raw(encOAAuthorizationOperatorListCompiledDefaultsArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaAuthorizationOperatorListCompiledDefaultsResult
+	decoded, err = r.decodeOAAuthorizationOperatorListCompiledDefaultsResult()
 	if err != nil {
 		return
 	}
@@ -21432,7 +21840,7 @@ func (c *AuthorizationOperatorClient) ListDefaults() (result DefaultPage, err er
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -21474,7 +21882,7 @@ func (c *AuthorizationOperatorClient) RequestChange(change PolicyChange, waitMs 
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -21516,7 +21924,7 @@ func (c *AuthorizationOperatorClient) ObserveChangeRequest(id string, waitMs int
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -21558,7 +21966,7 @@ func (c *AuthorizationOperatorClient) ListChangeRequests() (result ChangeRequest
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -21600,7 +22008,7 @@ func (c *AuthorizationOperatorClient) SetDefault(expectedRevision, name string, 
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -21656,7 +22064,7 @@ func (d *AuthorizationOperatorDispatcher) ServiceContract() string {
 
 // DescribeServiceDefinitionHash is gen --hash over the canonical service definition.
 func (d *AuthorizationOperatorDispatcher) DescribeServiceDefinitionHash() string {
-	return "sha256:ce2cb03fe39562443081f045714cde4406f0d508249086bbe194f3dab9dd5c71"
+	return "sha256:81bb5e2ff22a2cae424ae339d0045f4ca2340e151a759d197f03124e9540d7ed"
 }
 func (d *AuthorizationOperatorDispatcher) WriteFrame(frame []byte) error {
 	v, err := servicePayload(frame)
@@ -21695,6 +22103,8 @@ func (d *AuthorizationOperatorDispatcher) WriteFrame(frame []byte) error {
 		return DispatchError("wrong_mode")
 	case "ExplainFor":
 		return DispatchError("wrong_mode")
+	case "ListCompiledDefaults":
+		return DispatchError("wrong_mode")
 	case "ListDefaults":
 		return DispatchError("wrong_mode")
 	case "RequestChange":
@@ -21709,7 +22119,16 @@ func (d *AuthorizationOperatorDispatcher) WriteFrame(frame []byte) error {
 		return DispatchError("unknown_method")
 	}
 }
+
+// ExchangeFrame answers one request frame outside any transport call.
 func (d *AuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
+	return d.ExchangeFrameContext(context.Background(), frame)
+}
+
+// ExchangeFrameContext answers one request frame. ctx is the transport's call
+// context, which ends when the caller's connection closes; HandlerFor's handler
+// runs under it, ending also at the caller's timeout_ms.
+func (d *AuthorizationOperatorDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -21735,7 +22154,9 @@ func (d *AuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeObservePolicy(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeObservePolicy(h, args)
 		return serviceReply(v, payload, err)
 	case "RegisterDescribedAction":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -21748,7 +22169,9 @@ func (d *AuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeRegisterDescribedAction(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeRegisterDescribedAction(h, args)
 		return serviceReply(v, payload, err)
 	case "ApplyFirstUseAllow":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -21761,7 +22184,9 @@ func (d *AuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeApplyFirstUseAllow(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeApplyFirstUseAllow(h, args)
 		return serviceReply(v, payload, err)
 	case "ListPolicy":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -21774,7 +22199,9 @@ func (d *AuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeListPolicy(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeListPolicy(h, args)
 		return serviceReply(v, payload, err)
 	case "SetRule":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -21787,7 +22214,9 @@ func (d *AuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeSetRule(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeSetRule(h, args)
 		return serviceReply(v, payload, err)
 	case "RevokeRule":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -21800,7 +22229,9 @@ func (d *AuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeRevokeRule(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeRevokeRule(h, args)
 		return serviceReply(v, payload, err)
 	case "StopAnswerer":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -21813,7 +22244,9 @@ func (d *AuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeStopAnswerer(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeStopAnswerer(h, args)
 		return serviceReply(v, payload, err)
 	case "RevokeAnswerPermits":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -21826,7 +22259,9 @@ func (d *AuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeRevokeAnswerPermits(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeRevokeAnswerPermits(h, args)
 		return serviceReply(v, payload, err)
 	case "SetRuleFor":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -21839,7 +22274,9 @@ func (d *AuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeSetRuleFor(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeSetRuleFor(h, args)
 		return serviceReply(v, payload, err)
 	case "SetRulesFor":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -21852,7 +22289,9 @@ func (d *AuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeSetRulesFor(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeSetRulesFor(h, args)
 		return serviceReply(v, payload, err)
 	case "ReadRule":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -21865,7 +22304,9 @@ func (d *AuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeReadRule(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeReadRule(h, args)
 		return serviceReply(v, payload, err)
 	case "RegisterAction":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -21878,7 +22319,9 @@ func (d *AuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeRegisterAction(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeRegisterAction(h, args)
 		return serviceReply(v, payload, err)
 	case "RetireAction":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -21891,7 +22334,9 @@ func (d *AuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeRetireAction(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeRetireAction(h, args)
 		return serviceReply(v, payload, err)
 	case "ExplainFor":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -21904,7 +22349,24 @@ func (d *AuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeExplainFor(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeExplainFor(h, args)
+		return serviceReply(v, payload, err)
+	case "ListCompiledDefaults":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOAAuthorizationOperatorListCompiledDefaultsArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeListCompiledDefaults(h, args)
 		return serviceReply(v, payload, err)
 	case "ListDefaults":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -21917,7 +22379,9 @@ func (d *AuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeListDefaults(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeListDefaults(h, args)
 		return serviceReply(v, payload, err)
 	case "RequestChange":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -21930,7 +22394,9 @@ func (d *AuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeRequestChange(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeRequestChange(h, args)
 		return serviceReply(v, payload, err)
 	case "ObserveChangeRequest":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -21943,7 +22409,9 @@ func (d *AuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeObserveChangeRequest(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeObserveChangeRequest(h, args)
 		return serviceReply(v, payload, err)
 	case "ListChangeRequests":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -21956,7 +22424,9 @@ func (d *AuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeListChangeRequests(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeListChangeRequests(h, args)
 		return serviceReply(v, payload, err)
 	case "SetDefault":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -21969,13 +22439,15 @@ func (d *AuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeSetDefault(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeSetDefault(h, args)
 		return serviceReply(v, payload, err)
 	default:
 		return serviceReply(v, "", DispatchError("unknown_method"))
 	}
 }
-func (d *AuthorizationOperatorDispatcher) invokeObservePolicy(args *oaAuthorizationOperatorObservePolicyArguments) (payload Raw, err error) {
+func (d *AuthorizationOperatorDispatcher) invokeObservePolicy(h AuthorizationOperator, args *oaAuthorizationOperatorObservePolicyArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -21983,12 +22455,12 @@ func (d *AuthorizationOperatorDispatcher) invokeObservePolicy(args *oaAuthorizat
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@1", "ObservePolicy", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result PolicyObservation
-	result, err = d.Handler.ObservePolicy(args.After, args.WaitMs)
+	result, err = h.ObservePolicy(args.After, args.WaitMs)
 	if err != nil {
 		return
 	}
@@ -22008,7 +22480,7 @@ func (d *AuthorizationOperatorDispatcher) invokeObservePolicy(args *oaAuthorizat
 	}
 	return
 }
-func (d *AuthorizationOperatorDispatcher) invokeRegisterDescribedAction(args *oaAuthorizationOperatorRegisterDescribedActionArguments) (payload Raw, err error) {
+func (d *AuthorizationOperatorDispatcher) invokeRegisterDescribedAction(h AuthorizationOperator, args *oaAuthorizationOperatorRegisterDescribedActionArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -22016,12 +22488,12 @@ func (d *AuthorizationOperatorDispatcher) invokeRegisterDescribedAction(args *oa
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@1", "RegisterDescribedAction", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result DescriptionEdit
-	result, err = d.Handler.RegisterDescribedAction(args.ExpectedRevision, args.Description)
+	result, err = h.RegisterDescribedAction(args.ExpectedRevision, args.Description)
 	if err != nil {
 		return
 	}
@@ -22041,7 +22513,7 @@ func (d *AuthorizationOperatorDispatcher) invokeRegisterDescribedAction(args *oa
 	}
 	return
 }
-func (d *AuthorizationOperatorDispatcher) invokeApplyFirstUseAllow(args *oaAuthorizationOperatorApplyFirstUseAllowArguments) (payload Raw, err error) {
+func (d *AuthorizationOperatorDispatcher) invokeApplyFirstUseAllow(h AuthorizationOperator, args *oaAuthorizationOperatorApplyFirstUseAllowArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -22049,12 +22521,12 @@ func (d *AuthorizationOperatorDispatcher) invokeApplyFirstUseAllow(args *oaAutho
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@1", "ApplyFirstUseAllow", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result PolicyEdit
-	result, err = d.Handler.ApplyFirstUseAllow(args.ExpectedRevision, args.QuestionID)
+	result, err = h.ApplyFirstUseAllow(args.ExpectedRevision, args.QuestionID)
 	if err != nil {
 		return
 	}
@@ -22074,7 +22546,7 @@ func (d *AuthorizationOperatorDispatcher) invokeApplyFirstUseAllow(args *oaAutho
 	}
 	return
 }
-func (d *AuthorizationOperatorDispatcher) invokeListPolicy(args *oaAuthorizationOperatorListPolicyArguments) (payload Raw, err error) {
+func (d *AuthorizationOperatorDispatcher) invokeListPolicy(h AuthorizationOperator, args *oaAuthorizationOperatorListPolicyArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -22082,12 +22554,12 @@ func (d *AuthorizationOperatorDispatcher) invokeListPolicy(args *oaAuthorization
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@1", "ListPolicy", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result PolicyPage
-	result, err = d.Handler.ListPolicy(args.Cursor, args.Limit)
+	result, err = h.ListPolicy(args.Cursor, args.Limit)
 	if err != nil {
 		return
 	}
@@ -22107,7 +22579,7 @@ func (d *AuthorizationOperatorDispatcher) invokeListPolicy(args *oaAuthorization
 	}
 	return
 }
-func (d *AuthorizationOperatorDispatcher) invokeSetRule(args *oaAuthorizationOperatorSetRuleArguments) (payload Raw, err error) {
+func (d *AuthorizationOperatorDispatcher) invokeSetRule(h AuthorizationOperator, args *oaAuthorizationOperatorSetRuleArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -22115,12 +22587,12 @@ func (d *AuthorizationOperatorDispatcher) invokeSetRule(args *oaAuthorizationOpe
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@1", "SetRule", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result PolicyEdit
-	result, err = d.Handler.SetRule(args.ExpectedRevision, args.Rule)
+	result, err = h.SetRule(args.ExpectedRevision, args.Rule)
 	if err != nil {
 		return
 	}
@@ -22140,7 +22612,7 @@ func (d *AuthorizationOperatorDispatcher) invokeSetRule(args *oaAuthorizationOpe
 	}
 	return
 }
-func (d *AuthorizationOperatorDispatcher) invokeRevokeRule(args *oaAuthorizationOperatorRevokeRuleArguments) (payload Raw, err error) {
+func (d *AuthorizationOperatorDispatcher) invokeRevokeRule(h AuthorizationOperator, args *oaAuthorizationOperatorRevokeRuleArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -22148,12 +22620,12 @@ func (d *AuthorizationOperatorDispatcher) invokeRevokeRule(args *oaAuthorization
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@1", "RevokeRule", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result PolicyEdit
-	result, err = d.Handler.RevokeRule(args.ExpectedRevision, args.Subject, args.Action, args.Resource)
+	result, err = h.RevokeRule(args.ExpectedRevision, args.Subject, args.Action, args.Resource)
 	if err != nil {
 		return
 	}
@@ -22173,7 +22645,7 @@ func (d *AuthorizationOperatorDispatcher) invokeRevokeRule(args *oaAuthorization
 	}
 	return
 }
-func (d *AuthorizationOperatorDispatcher) invokeStopAnswerer(args *oaAuthorizationOperatorStopAnswererArguments) (payload Raw, err error) {
+func (d *AuthorizationOperatorDispatcher) invokeStopAnswerer(h AuthorizationOperator, args *oaAuthorizationOperatorStopAnswererArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -22181,12 +22653,12 @@ func (d *AuthorizationOperatorDispatcher) invokeStopAnswerer(args *oaAuthorizati
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@1", "StopAnswerer", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result PolicyEdit
-	result, err = d.Handler.StopAnswerer(args.ExpectedRevision, args.Answerer, args.AlsoRevokeGrants)
+	result, err = h.StopAnswerer(args.ExpectedRevision, args.Answerer, args.AlsoRevokeGrants)
 	if err != nil {
 		return
 	}
@@ -22206,7 +22678,7 @@ func (d *AuthorizationOperatorDispatcher) invokeStopAnswerer(args *oaAuthorizati
 	}
 	return
 }
-func (d *AuthorizationOperatorDispatcher) invokeRevokeAnswerPermits(args *oaAuthorizationOperatorRevokeAnswerPermitsArguments) (payload Raw, err error) {
+func (d *AuthorizationOperatorDispatcher) invokeRevokeAnswerPermits(h AuthorizationOperator, args *oaAuthorizationOperatorRevokeAnswerPermitsArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -22214,12 +22686,12 @@ func (d *AuthorizationOperatorDispatcher) invokeRevokeAnswerPermits(args *oaAuth
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@1", "RevokeAnswerPermits", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result PolicyEdit
-	result, err = d.Handler.RevokeAnswerPermits(args.ExpectedRevision, args.Answerer, args.Target, args.Actions, args.Resource, args.QuestionID)
+	result, err = h.RevokeAnswerPermits(args.ExpectedRevision, args.Answerer, args.Target, args.Actions, args.Resource, args.QuestionID)
 	if err != nil {
 		return
 	}
@@ -22239,7 +22711,7 @@ func (d *AuthorizationOperatorDispatcher) invokeRevokeAnswerPermits(args *oaAuth
 	}
 	return
 }
-func (d *AuthorizationOperatorDispatcher) invokeSetRuleFor(args *oaAuthorizationOperatorSetRuleForArguments) (payload Raw, err error) {
+func (d *AuthorizationOperatorDispatcher) invokeSetRuleFor(h AuthorizationOperator, args *oaAuthorizationOperatorSetRuleForArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -22247,12 +22719,12 @@ func (d *AuthorizationOperatorDispatcher) invokeSetRuleFor(args *oaAuthorization
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@1", "SetRuleFor", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result PolicyEdit
-	result, err = d.Handler.SetRuleFor(args.ExpectedRevision, args.Rule, args.TTLMs, args.Why)
+	result, err = h.SetRuleFor(args.ExpectedRevision, args.Rule, args.TTLMs, args.Why)
 	if err != nil {
 		return
 	}
@@ -22272,7 +22744,7 @@ func (d *AuthorizationOperatorDispatcher) invokeSetRuleFor(args *oaAuthorization
 	}
 	return
 }
-func (d *AuthorizationOperatorDispatcher) invokeSetRulesFor(args *oaAuthorizationOperatorSetRulesForArguments) (payload Raw, err error) {
+func (d *AuthorizationOperatorDispatcher) invokeSetRulesFor(h AuthorizationOperator, args *oaAuthorizationOperatorSetRulesForArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -22280,12 +22752,12 @@ func (d *AuthorizationOperatorDispatcher) invokeSetRulesFor(args *oaAuthorizatio
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@1", "SetRulesFor", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result PolicyEdit
-	result, err = d.Handler.SetRulesFor(args.ExpectedRevision, args.Rules, args.TTLMs, args.Why)
+	result, err = h.SetRulesFor(args.ExpectedRevision, args.Rules, args.TTLMs, args.Why)
 	if err != nil {
 		return
 	}
@@ -22305,7 +22777,7 @@ func (d *AuthorizationOperatorDispatcher) invokeSetRulesFor(args *oaAuthorizatio
 	}
 	return
 }
-func (d *AuthorizationOperatorDispatcher) invokeReadRule(args *oaAuthorizationOperatorReadRuleArguments) (payload Raw, err error) {
+func (d *AuthorizationOperatorDispatcher) invokeReadRule(h AuthorizationOperator, args *oaAuthorizationOperatorReadRuleArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -22313,12 +22785,12 @@ func (d *AuthorizationOperatorDispatcher) invokeReadRule(args *oaAuthorizationOp
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@1", "ReadRule", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result RuleRead
-	result, err = d.Handler.ReadRule(args.Subject, args.Action, args.Resource)
+	result, err = h.ReadRule(args.Subject, args.Action, args.Resource)
 	if err != nil {
 		return
 	}
@@ -22338,7 +22810,7 @@ func (d *AuthorizationOperatorDispatcher) invokeReadRule(args *oaAuthorizationOp
 	}
 	return
 }
-func (d *AuthorizationOperatorDispatcher) invokeRegisterAction(args *oaAuthorizationOperatorRegisterActionArguments) (payload Raw, err error) {
+func (d *AuthorizationOperatorDispatcher) invokeRegisterAction(h AuthorizationOperator, args *oaAuthorizationOperatorRegisterActionArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -22346,12 +22818,12 @@ func (d *AuthorizationOperatorDispatcher) invokeRegisterAction(args *oaAuthoriza
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@1", "RegisterAction", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result ActionEdit
-	result, err = d.Handler.RegisterAction(args.ExpectedRevision, args.Action)
+	result, err = h.RegisterAction(args.ExpectedRevision, args.Action)
 	if err != nil {
 		return
 	}
@@ -22371,7 +22843,7 @@ func (d *AuthorizationOperatorDispatcher) invokeRegisterAction(args *oaAuthoriza
 	}
 	return
 }
-func (d *AuthorizationOperatorDispatcher) invokeRetireAction(args *oaAuthorizationOperatorRetireActionArguments) (payload Raw, err error) {
+func (d *AuthorizationOperatorDispatcher) invokeRetireAction(h AuthorizationOperator, args *oaAuthorizationOperatorRetireActionArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -22379,12 +22851,12 @@ func (d *AuthorizationOperatorDispatcher) invokeRetireAction(args *oaAuthorizati
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@1", "RetireAction", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result ActionEdit
-	result, err = d.Handler.RetireAction(args.ExpectedRevision, args.Action)
+	result, err = h.RetireAction(args.ExpectedRevision, args.Action)
 	if err != nil {
 		return
 	}
@@ -22404,7 +22876,7 @@ func (d *AuthorizationOperatorDispatcher) invokeRetireAction(args *oaAuthorizati
 	}
 	return
 }
-func (d *AuthorizationOperatorDispatcher) invokeExplainFor(args *oaAuthorizationOperatorExplainForArguments) (payload Raw, err error) {
+func (d *AuthorizationOperatorDispatcher) invokeExplainFor(h AuthorizationOperator, args *oaAuthorizationOperatorExplainForArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -22412,12 +22884,12 @@ func (d *AuthorizationOperatorDispatcher) invokeExplainFor(args *oaAuthorization
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@1", "ExplainFor", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result DecisionExplanation
-	result, err = d.Handler.ExplainFor(args.Subject, args.Action, args.Resource)
+	result, err = h.ExplainFor(args.Subject, args.Action, args.Resource)
 	if err != nil {
 		return
 	}
@@ -22437,7 +22909,40 @@ func (d *AuthorizationOperatorDispatcher) invokeExplainFor(args *oaAuthorization
 	}
 	return
 }
-func (d *AuthorizationOperatorDispatcher) invokeListDefaults(args *oaAuthorizationOperatorListDefaultsArguments) (payload Raw, err error) {
+func (d *AuthorizationOperatorDispatcher) invokeListCompiledDefaults(h AuthorizationOperator, args *oaAuthorizationOperatorListCompiledDefaultsArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.rights/operator@1", "ListCompiledDefaults", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result CompiledDefaultPage
+	result, err = h.ListCompiledDefaults()
+	if err != nil {
+		return
+	}
+	value := oaAuthorizationOperatorListCompiledDefaultsResult{Value: result}
+	payload = Raw(encOAAuthorizationOperatorListCompiledDefaultsResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOAAuthorizationOperatorListCompiledDefaultsResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
+func (d *AuthorizationOperatorDispatcher) invokeListDefaults(h AuthorizationOperator, args *oaAuthorizationOperatorListDefaultsArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -22445,12 +22950,12 @@ func (d *AuthorizationOperatorDispatcher) invokeListDefaults(args *oaAuthorizati
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@1", "ListDefaults", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result DefaultPage
-	result, err = d.Handler.ListDefaults()
+	result, err = h.ListDefaults()
 	if err != nil {
 		return
 	}
@@ -22470,7 +22975,7 @@ func (d *AuthorizationOperatorDispatcher) invokeListDefaults(args *oaAuthorizati
 	}
 	return
 }
-func (d *AuthorizationOperatorDispatcher) invokeRequestChange(args *oaAuthorizationOperatorRequestChangeArguments) (payload Raw, err error) {
+func (d *AuthorizationOperatorDispatcher) invokeRequestChange(h AuthorizationOperator, args *oaAuthorizationOperatorRequestChangeArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -22478,12 +22983,12 @@ func (d *AuthorizationOperatorDispatcher) invokeRequestChange(args *oaAuthorizat
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@1", "RequestChange", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result ChangeRequestState
-	result, err = d.Handler.RequestChange(args.Change, args.WaitMs)
+	result, err = h.RequestChange(args.Change, args.WaitMs)
 	if err != nil {
 		return
 	}
@@ -22503,7 +23008,7 @@ func (d *AuthorizationOperatorDispatcher) invokeRequestChange(args *oaAuthorizat
 	}
 	return
 }
-func (d *AuthorizationOperatorDispatcher) invokeObserveChangeRequest(args *oaAuthorizationOperatorObserveChangeRequestArguments) (payload Raw, err error) {
+func (d *AuthorizationOperatorDispatcher) invokeObserveChangeRequest(h AuthorizationOperator, args *oaAuthorizationOperatorObserveChangeRequestArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -22511,12 +23016,12 @@ func (d *AuthorizationOperatorDispatcher) invokeObserveChangeRequest(args *oaAut
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@1", "ObserveChangeRequest", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result ChangeRequestState
-	result, err = d.Handler.ObserveChangeRequest(args.ID, args.WaitMs)
+	result, err = h.ObserveChangeRequest(args.ID, args.WaitMs)
 	if err != nil {
 		return
 	}
@@ -22536,7 +23041,7 @@ func (d *AuthorizationOperatorDispatcher) invokeObserveChangeRequest(args *oaAut
 	}
 	return
 }
-func (d *AuthorizationOperatorDispatcher) invokeListChangeRequests(args *oaAuthorizationOperatorListChangeRequestsArguments) (payload Raw, err error) {
+func (d *AuthorizationOperatorDispatcher) invokeListChangeRequests(h AuthorizationOperator, args *oaAuthorizationOperatorListChangeRequestsArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -22544,12 +23049,12 @@ func (d *AuthorizationOperatorDispatcher) invokeListChangeRequests(args *oaAutho
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@1", "ListChangeRequests", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result ChangeRequestPage
-	result, err = d.Handler.ListChangeRequests()
+	result, err = h.ListChangeRequests()
 	if err != nil {
 		return
 	}
@@ -22569,7 +23074,7 @@ func (d *AuthorizationOperatorDispatcher) invokeListChangeRequests(args *oaAutho
 	}
 	return
 }
-func (d *AuthorizationOperatorDispatcher) invokeSetDefault(args *oaAuthorizationOperatorSetDefaultArguments) (payload Raw, err error) {
+func (d *AuthorizationOperatorDispatcher) invokeSetDefault(h AuthorizationOperator, args *oaAuthorizationOperatorSetDefaultArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -22577,12 +23082,12 @@ func (d *AuthorizationOperatorDispatcher) invokeSetDefault(args *oaAuthorization
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@1", "SetDefault", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result DefaultEdit
-	result, err = d.Handler.SetDefault(args.ExpectedRevision, args.Name, args.On)
+	result, err = h.SetDefault(args.ExpectedRevision, args.Name, args.On)
 	if err != nil {
 		return
 	}
@@ -22621,8 +23126,26 @@ func NewSelectorAuthorizationClient(t SelectorAuthorizationTransport) *SelectorA
 	return &SelectorAuthorizationClient{transport: t}
 }
 
-type SelectorAuthorizationDispatcher struct{ Handler SelectorAuthorization }
+type SelectorAuthorizationDispatcher struct {
+	Handler SelectorAuthorization
+	// HandlerFor, when set, makes the handler of each call, under a context that
+	// ends when the caller's connection closes or its timeout_ms runs out
+	// (CallContext). It answers in place of Handler.
+	HandlerFor func(ctx context.Context) SelectorAuthorization
+}
 
+func (d *SelectorAuthorizationDispatcher) handler(ctx context.Context, v *oaServiceFrame) (SelectorAuthorization, context.CancelFunc) {
+	if d.HandlerFor == nil {
+		return d.Handler, func() {}
+	}
+	ctx, cancel := callContext(ctx, v)
+	return d.HandlerFor(ctx), cancel
+}
+
+// WithContext returns a client that sends each call under ctx.
+func (c *SelectorAuthorizationClient) WithContext(ctx context.Context) *SelectorAuthorizationClient {
+	return &SelectorAuthorizationClient{transport: withContext(c.transport, ctx)}
+}
 func (d *SelectorAuthorizationDispatcher) RemoteMethodProfile(contract, method string) (string, bool) {
 	if contract == "abstraction.facade/endpoint@1" && method == "Describe" {
 		return "see", true
@@ -22664,7 +23187,7 @@ func (c *SelectorAuthorizationClient) ListPermissionDefinitions(cursor string, l
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -22706,7 +23229,7 @@ func (c *SelectorAuthorizationClient) ListPermissionBundles(cursor string, limit
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -22748,7 +23271,7 @@ func (c *SelectorAuthorizationClient) CheckBatch(request CheckBatchRequest) (res
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -22790,7 +23313,7 @@ func (c *SelectorAuthorizationClient) CheckBatchFor(subject Subject, request Che
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -22832,7 +23355,7 @@ func (c *SelectorAuthorizationClient) CheckLegacyOperationFor(subject Subject, r
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -22913,7 +23436,16 @@ func (d *SelectorAuthorizationDispatcher) WriteFrame(frame []byte) error {
 		return DispatchError("unknown_method")
 	}
 }
+
+// ExchangeFrame answers one request frame outside any transport call.
 func (d *SelectorAuthorizationDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
+	return d.ExchangeFrameContext(context.Background(), frame)
+}
+
+// ExchangeFrameContext answers one request frame. ctx is the transport's call
+// context, which ends when the caller's connection closes; HandlerFor's handler
+// runs under it, ending also at the caller's timeout_ms.
+func (d *SelectorAuthorizationDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -22939,7 +23471,9 @@ func (d *SelectorAuthorizationDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeListPermissionDefinitions(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeListPermissionDefinitions(h, args)
 		return serviceReply(v, payload, err)
 	case "ListPermissionBundles":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -22952,7 +23486,9 @@ func (d *SelectorAuthorizationDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeListPermissionBundles(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeListPermissionBundles(h, args)
 		return serviceReply(v, payload, err)
 	case "CheckBatch":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -22965,7 +23501,9 @@ func (d *SelectorAuthorizationDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeCheckBatch(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeCheckBatch(h, args)
 		return serviceReply(v, payload, err)
 	case "CheckBatchFor":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -22978,7 +23516,9 @@ func (d *SelectorAuthorizationDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeCheckBatchFor(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeCheckBatchFor(h, args)
 		return serviceReply(v, payload, err)
 	case "CheckLegacyOperationFor":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -22991,13 +23531,15 @@ func (d *SelectorAuthorizationDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeCheckLegacyOperationFor(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeCheckLegacyOperationFor(h, args)
 		return serviceReply(v, payload, err)
 	default:
 		return serviceReply(v, "", DispatchError("unknown_method"))
 	}
 }
-func (d *SelectorAuthorizationDispatcher) invokeListPermissionDefinitions(args *oaSelectorAuthorizationListPermissionDefinitionsArguments) (payload Raw, err error) {
+func (d *SelectorAuthorizationDispatcher) invokeListPermissionDefinitions(h SelectorAuthorization, args *oaSelectorAuthorizationListPermissionDefinitionsArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -23005,12 +23547,12 @@ func (d *SelectorAuthorizationDispatcher) invokeListPermissionDefinitions(args *
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/authorization@2", "ListPermissionDefinitions", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result PermissionDefinitionPage
-	result, err = d.Handler.ListPermissionDefinitions(args.Cursor, args.Limit)
+	result, err = h.ListPermissionDefinitions(args.Cursor, args.Limit)
 	if err != nil {
 		return
 	}
@@ -23030,7 +23572,7 @@ func (d *SelectorAuthorizationDispatcher) invokeListPermissionDefinitions(args *
 	}
 	return
 }
-func (d *SelectorAuthorizationDispatcher) invokeListPermissionBundles(args *oaSelectorAuthorizationListPermissionBundlesArguments) (payload Raw, err error) {
+func (d *SelectorAuthorizationDispatcher) invokeListPermissionBundles(h SelectorAuthorization, args *oaSelectorAuthorizationListPermissionBundlesArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -23038,12 +23580,12 @@ func (d *SelectorAuthorizationDispatcher) invokeListPermissionBundles(args *oaSe
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/authorization@2", "ListPermissionBundles", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result PermissionBundlePage
-	result, err = d.Handler.ListPermissionBundles(args.Cursor, args.Limit)
+	result, err = h.ListPermissionBundles(args.Cursor, args.Limit)
 	if err != nil {
 		return
 	}
@@ -23063,7 +23605,7 @@ func (d *SelectorAuthorizationDispatcher) invokeListPermissionBundles(args *oaSe
 	}
 	return
 }
-func (d *SelectorAuthorizationDispatcher) invokeCheckBatch(args *oaSelectorAuthorizationCheckBatchArguments) (payload Raw, err error) {
+func (d *SelectorAuthorizationDispatcher) invokeCheckBatch(h SelectorAuthorization, args *oaSelectorAuthorizationCheckBatchArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -23071,12 +23613,12 @@ func (d *SelectorAuthorizationDispatcher) invokeCheckBatch(args *oaSelectorAutho
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/authorization@2", "CheckBatch", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result BatchDecision
-	result, err = d.Handler.CheckBatch(args.Request)
+	result, err = h.CheckBatch(args.Request)
 	if err != nil {
 		return
 	}
@@ -23096,7 +23638,7 @@ func (d *SelectorAuthorizationDispatcher) invokeCheckBatch(args *oaSelectorAutho
 	}
 	return
 }
-func (d *SelectorAuthorizationDispatcher) invokeCheckBatchFor(args *oaSelectorAuthorizationCheckBatchForArguments) (payload Raw, err error) {
+func (d *SelectorAuthorizationDispatcher) invokeCheckBatchFor(h SelectorAuthorization, args *oaSelectorAuthorizationCheckBatchForArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -23104,12 +23646,12 @@ func (d *SelectorAuthorizationDispatcher) invokeCheckBatchFor(args *oaSelectorAu
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/authorization@2", "CheckBatchFor", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result BatchDecision
-	result, err = d.Handler.CheckBatchFor(args.Subject, args.Request)
+	result, err = h.CheckBatchFor(args.Subject, args.Request)
 	if err != nil {
 		return
 	}
@@ -23129,7 +23671,7 @@ func (d *SelectorAuthorizationDispatcher) invokeCheckBatchFor(args *oaSelectorAu
 	}
 	return
 }
-func (d *SelectorAuthorizationDispatcher) invokeCheckLegacyOperationFor(args *oaSelectorAuthorizationCheckLegacyOperationForArguments) (payload Raw, err error) {
+func (d *SelectorAuthorizationDispatcher) invokeCheckLegacyOperationFor(h SelectorAuthorization, args *oaSelectorAuthorizationCheckLegacyOperationForArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -23137,12 +23679,12 @@ func (d *SelectorAuthorizationDispatcher) invokeCheckLegacyOperationFor(args *oa
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/authorization@2", "CheckLegacyOperationFor", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result Decision
-	result, err = d.Handler.CheckLegacyOperationFor(args.Subject, args.Request)
+	result, err = h.CheckLegacyOperationFor(args.Subject, args.Request)
 	if err != nil {
 		return
 	}
@@ -23184,8 +23726,26 @@ func NewSelectorAuthorizationOperatorClient(t SelectorAuthorizationOperatorTrans
 	return &SelectorAuthorizationOperatorClient{transport: t}
 }
 
-type SelectorAuthorizationOperatorDispatcher struct{ Handler SelectorAuthorizationOperator }
+type SelectorAuthorizationOperatorDispatcher struct {
+	Handler SelectorAuthorizationOperator
+	// HandlerFor, when set, makes the handler of each call, under a context that
+	// ends when the caller's connection closes or its timeout_ms runs out
+	// (CallContext). It answers in place of Handler.
+	HandlerFor func(ctx context.Context) SelectorAuthorizationOperator
+}
 
+func (d *SelectorAuthorizationOperatorDispatcher) handler(ctx context.Context, v *oaServiceFrame) (SelectorAuthorizationOperator, context.CancelFunc) {
+	if d.HandlerFor == nil {
+		return d.Handler, func() {}
+	}
+	ctx, cancel := callContext(ctx, v)
+	return d.HandlerFor(ctx), cancel
+}
+
+// WithContext returns a client that sends each call under ctx.
+func (c *SelectorAuthorizationOperatorClient) WithContext(ctx context.Context) *SelectorAuthorizationOperatorClient {
+	return &SelectorAuthorizationOperatorClient{transport: withContext(c.transport, ctx)}
+}
 func (d *SelectorAuthorizationOperatorDispatcher) RemoteMethodProfile(contract, method string) (string, bool) {
 	if contract == "abstraction.facade/endpoint@1" && method == "Describe" {
 		return "see", true
@@ -23233,7 +23793,7 @@ func (c *SelectorAuthorizationOperatorClient) ListSelectorRules(cursor string, l
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -23275,7 +23835,7 @@ func (c *SelectorAuthorizationOperatorClient) ReadSelectorRule(subject Subject, 
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -23317,7 +23877,7 @@ func (c *SelectorAuthorizationOperatorClient) SetSelectorRule(expectedRevision s
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -23359,7 +23919,7 @@ func (c *SelectorAuthorizationOperatorClient) RemoveSelectorRule(expectedRevisio
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -23401,7 +23961,7 @@ func (c *SelectorAuthorizationOperatorClient) ApplyBundle(expectedRevision strin
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -23443,7 +24003,7 @@ func (c *SelectorAuthorizationOperatorClient) RemoveBundle(expectedRevision stri
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -23485,7 +24045,7 @@ func (c *SelectorAuthorizationOperatorClient) ApplyPermissionAllow(expectedRevis
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -23527,7 +24087,7 @@ func (c *SelectorAuthorizationOperatorClient) UndoPermissionEffect(expectedRevis
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -23614,7 +24174,16 @@ func (d *SelectorAuthorizationOperatorDispatcher) WriteFrame(frame []byte) error
 		return DispatchError("unknown_method")
 	}
 }
+
+// ExchangeFrame answers one request frame outside any transport call.
 func (d *SelectorAuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
+	return d.ExchangeFrameContext(context.Background(), frame)
+}
+
+// ExchangeFrameContext answers one request frame. ctx is the transport's call
+// context, which ends when the caller's connection closes; HandlerFor's handler
+// runs under it, ending also at the caller's timeout_ms.
+func (d *SelectorAuthorizationOperatorDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -23640,7 +24209,9 @@ func (d *SelectorAuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeListSelectorRules(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeListSelectorRules(h, args)
 		return serviceReply(v, payload, err)
 	case "ReadSelectorRule":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -23653,7 +24224,9 @@ func (d *SelectorAuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeReadSelectorRule(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeReadSelectorRule(h, args)
 		return serviceReply(v, payload, err)
 	case "SetSelectorRule":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -23666,7 +24239,9 @@ func (d *SelectorAuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeSetSelectorRule(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeSetSelectorRule(h, args)
 		return serviceReply(v, payload, err)
 	case "RemoveSelectorRule":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -23679,7 +24254,9 @@ func (d *SelectorAuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeRemoveSelectorRule(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeRemoveSelectorRule(h, args)
 		return serviceReply(v, payload, err)
 	case "ApplyBundle":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -23692,7 +24269,9 @@ func (d *SelectorAuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeApplyBundle(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeApplyBundle(h, args)
 		return serviceReply(v, payload, err)
 	case "RemoveBundle":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -23705,7 +24284,9 @@ func (d *SelectorAuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeRemoveBundle(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeRemoveBundle(h, args)
 		return serviceReply(v, payload, err)
 	case "ApplyPermissionAllow":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -23718,7 +24299,9 @@ func (d *SelectorAuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeApplyPermissionAllow(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeApplyPermissionAllow(h, args)
 		return serviceReply(v, payload, err)
 	case "UndoPermissionEffect":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -23731,13 +24314,15 @@ func (d *SelectorAuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeUndoPermissionEffect(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeUndoPermissionEffect(h, args)
 		return serviceReply(v, payload, err)
 	default:
 		return serviceReply(v, "", DispatchError("unknown_method"))
 	}
 }
-func (d *SelectorAuthorizationOperatorDispatcher) invokeListSelectorRules(args *oaSelectorAuthorizationOperatorListSelectorRulesArguments) (payload Raw, err error) {
+func (d *SelectorAuthorizationOperatorDispatcher) invokeListSelectorRules(h SelectorAuthorizationOperator, args *oaSelectorAuthorizationOperatorListSelectorRulesArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -23745,12 +24330,12 @@ func (d *SelectorAuthorizationOperatorDispatcher) invokeListSelectorRules(args *
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@2", "ListSelectorRules", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result SelectorRulePage
-	result, err = d.Handler.ListSelectorRules(args.Cursor, args.Limit)
+	result, err = h.ListSelectorRules(args.Cursor, args.Limit)
 	if err != nil {
 		return
 	}
@@ -23770,7 +24355,7 @@ func (d *SelectorAuthorizationOperatorDispatcher) invokeListSelectorRules(args *
 	}
 	return
 }
-func (d *SelectorAuthorizationOperatorDispatcher) invokeReadSelectorRule(args *oaSelectorAuthorizationOperatorReadSelectorRuleArguments) (payload Raw, err error) {
+func (d *SelectorAuthorizationOperatorDispatcher) invokeReadSelectorRule(h SelectorAuthorizationOperator, args *oaSelectorAuthorizationOperatorReadSelectorRuleArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -23778,12 +24363,12 @@ func (d *SelectorAuthorizationOperatorDispatcher) invokeReadSelectorRule(args *o
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@2", "ReadSelectorRule", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result SelectorRuleRead
-	result, err = d.Handler.ReadSelectorRule(args.Subject, args.Selection)
+	result, err = h.ReadSelectorRule(args.Subject, args.Selection)
 	if err != nil {
 		return
 	}
@@ -23803,7 +24388,7 @@ func (d *SelectorAuthorizationOperatorDispatcher) invokeReadSelectorRule(args *o
 	}
 	return
 }
-func (d *SelectorAuthorizationOperatorDispatcher) invokeSetSelectorRule(args *oaSelectorAuthorizationOperatorSetSelectorRuleArguments) (payload Raw, err error) {
+func (d *SelectorAuthorizationOperatorDispatcher) invokeSetSelectorRule(h SelectorAuthorizationOperator, args *oaSelectorAuthorizationOperatorSetSelectorRuleArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -23811,12 +24396,12 @@ func (d *SelectorAuthorizationOperatorDispatcher) invokeSetSelectorRule(args *oa
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@2", "SetSelectorRule", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result SelectorEdit
-	result, err = d.Handler.SetSelectorRule(args.ExpectedRevision, args.Rule, args.TTLMs, args.Why)
+	result, err = h.SetSelectorRule(args.ExpectedRevision, args.Rule, args.TTLMs, args.Why)
 	if err != nil {
 		return
 	}
@@ -23836,7 +24421,7 @@ func (d *SelectorAuthorizationOperatorDispatcher) invokeSetSelectorRule(args *oa
 	}
 	return
 }
-func (d *SelectorAuthorizationOperatorDispatcher) invokeRemoveSelectorRule(args *oaSelectorAuthorizationOperatorRemoveSelectorRuleArguments) (payload Raw, err error) {
+func (d *SelectorAuthorizationOperatorDispatcher) invokeRemoveSelectorRule(h SelectorAuthorizationOperator, args *oaSelectorAuthorizationOperatorRemoveSelectorRuleArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -23844,12 +24429,12 @@ func (d *SelectorAuthorizationOperatorDispatcher) invokeRemoveSelectorRule(args 
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@2", "RemoveSelectorRule", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result SelectorEdit
-	result, err = d.Handler.RemoveSelectorRule(args.ExpectedRevision, args.Subject, args.Selection)
+	result, err = h.RemoveSelectorRule(args.ExpectedRevision, args.Subject, args.Selection)
 	if err != nil {
 		return
 	}
@@ -23869,7 +24454,7 @@ func (d *SelectorAuthorizationOperatorDispatcher) invokeRemoveSelectorRule(args 
 	}
 	return
 }
-func (d *SelectorAuthorizationOperatorDispatcher) invokeApplyBundle(args *oaSelectorAuthorizationOperatorApplyBundleArguments) (payload Raw, err error) {
+func (d *SelectorAuthorizationOperatorDispatcher) invokeApplyBundle(h SelectorAuthorizationOperator, args *oaSelectorAuthorizationOperatorApplyBundleArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -23877,12 +24462,12 @@ func (d *SelectorAuthorizationOperatorDispatcher) invokeApplyBundle(args *oaSele
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@2", "ApplyBundle", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result SelectorEdit
-	result, err = d.Handler.ApplyBundle(args.ExpectedRevision, args.Subject, args.BundleRef, args.Selector, args.TTLMs, args.Why)
+	result, err = h.ApplyBundle(args.ExpectedRevision, args.Subject, args.BundleRef, args.Selector, args.TTLMs, args.Why)
 	if err != nil {
 		return
 	}
@@ -23902,7 +24487,7 @@ func (d *SelectorAuthorizationOperatorDispatcher) invokeApplyBundle(args *oaSele
 	}
 	return
 }
-func (d *SelectorAuthorizationOperatorDispatcher) invokeRemoveBundle(args *oaSelectorAuthorizationOperatorRemoveBundleArguments) (payload Raw, err error) {
+func (d *SelectorAuthorizationOperatorDispatcher) invokeRemoveBundle(h SelectorAuthorizationOperator, args *oaSelectorAuthorizationOperatorRemoveBundleArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -23910,12 +24495,12 @@ func (d *SelectorAuthorizationOperatorDispatcher) invokeRemoveBundle(args *oaSel
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@2", "RemoveBundle", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result SelectorEdit
-	result, err = d.Handler.RemoveBundle(args.ExpectedRevision, args.Subject, args.OriginID)
+	result, err = h.RemoveBundle(args.ExpectedRevision, args.Subject, args.OriginID)
 	if err != nil {
 		return
 	}
@@ -23935,7 +24520,7 @@ func (d *SelectorAuthorizationOperatorDispatcher) invokeRemoveBundle(args *oaSel
 	}
 	return
 }
-func (d *SelectorAuthorizationOperatorDispatcher) invokeApplyPermissionAllow(args *oaSelectorAuthorizationOperatorApplyPermissionAllowArguments) (payload Raw, err error) {
+func (d *SelectorAuthorizationOperatorDispatcher) invokeApplyPermissionAllow(h SelectorAuthorizationOperator, args *oaSelectorAuthorizationOperatorApplyPermissionAllowArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -23943,12 +24528,12 @@ func (d *SelectorAuthorizationOperatorDispatcher) invokeApplyPermissionAllow(arg
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@2", "ApplyPermissionAllow", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result SelectorEdit
-	result, err = d.Handler.ApplyPermissionAllow(args.ExpectedRevision, args.QuestionID)
+	result, err = h.ApplyPermissionAllow(args.ExpectedRevision, args.QuestionID)
 	if err != nil {
 		return
 	}
@@ -23968,7 +24553,7 @@ func (d *SelectorAuthorizationOperatorDispatcher) invokeApplyPermissionAllow(arg
 	}
 	return
 }
-func (d *SelectorAuthorizationOperatorDispatcher) invokeUndoPermissionEffect(args *oaSelectorAuthorizationOperatorUndoPermissionEffectArguments) (payload Raw, err error) {
+func (d *SelectorAuthorizationOperatorDispatcher) invokeUndoPermissionEffect(h SelectorAuthorizationOperator, args *oaSelectorAuthorizationOperatorUndoPermissionEffectArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -23976,12 +24561,12 @@ func (d *SelectorAuthorizationOperatorDispatcher) invokeUndoPermissionEffect(arg
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.rights/operator@2", "UndoPermissionEffect", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result SelectorEdit
-	result, err = d.Handler.UndoPermissionEffect(args.ExpectedRevision, args.QuestionID)
+	result, err = h.UndoPermissionEffect(args.ExpectedRevision, args.QuestionID)
 	if err != nil {
 		return
 	}
@@ -24037,10 +24622,32 @@ func EncodeRevisionDecisionAt(v *RevisionDecision,depth int)[]byte{if depth<0||d
 func EncodeRevisionDecision(v *RevisionDecision)[]byte{return append(EncodeRevisionDecisionAt(v,0),"\n"...)}
 func DecodeRevisionDecision(in []byte)(*RevisionDecision,error){v,n,e:=DecodeRevisionDecisionAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
 
-func DecodeRefusalDetailAt(in []byte,depth,limit int)(*RefusalDetail,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeRefusalDetail();return v,r.pos,e}
-func EncodeRefusalDetailAt(v *RefusalDetail,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encRefusalDetail(nil,v,depth);if _,_,e:=DecodeRefusalDetailAt(out,depth,64);e!=nil{panic(e)};return out}
-func EncodeRefusalDetail(v *RefusalDetail)[]byte{return append(EncodeRefusalDetailAt(v,0),"\n"...)}
-func DecodeRefusalDetail(in []byte)(*RefusalDetail,error){v,n,e:=DecodeRefusalDetailAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+func EncodeRefusalDetailAt(v *RefusalDetail, depth int) []byte {
+	defer oaRecoverAliasRefusal()
+	return oa_type_alias.EncodeRefusalDetailAt(v, depth)
+}
+
+func DecodeRefusalDetailAt(in []byte, depth, limit int) (*RefusalDetail, int, error) {
+	v, n, err := oa_type_alias.DecodeRefusalDetailAt(in, depth, limit)
+	return v, n, oaAliasRefusal(err, 0)
+}
+
+func EncodeRefusalDetail(v *RefusalDetail) []byte {
+	defer oaRecoverAliasRefusal()
+	return oa_type_alias.EncodeRefusalDetail(v)
+}
+
+func DecodeRefusalDetail(in []byte) (*RefusalDetail, error) {
+	v, err := oa_type_alias.DecodeRefusalDetail(in)
+	return v, oaAliasRefusal(err, 0)
+}
+
+func (r *reader) decodeRefusalDetail() (*RefusalDetail, error) {
+	v, n, err := oa_type_alias.DecodeRefusalDetailAt(r.buf[r.pos:], r.depth, r.depthLimit())
+	err = oaAliasRefusal(err, r.pos)
+	r.pos += n
+	return v, err
+}
 
 func DecodePolicyRuleAt(in []byte,depth,limit int)(*PolicyRule,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodePolicyRule();return v,r.pos,e}
 func EncodePolicyRuleAt(v *PolicyRule,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encPolicyRule(nil,v,depth);if _,_,e:=DecodePolicyRuleAt(out,depth,64);e!=nil{panic(e)};return out}
@@ -24116,6 +24723,16 @@ func DecodeDefaultPageAt(in []byte,depth,limit int)(*DefaultPage,int,error){r:=&
 func EncodeDefaultPageAt(v *DefaultPage,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encDefaultPage(nil,v,depth);if _,_,e:=DecodeDefaultPageAt(out,depth,64);e!=nil{panic(e)};return out}
 func EncodeDefaultPage(v *DefaultPage)[]byte{return append(EncodeDefaultPageAt(v,0),"\n"...)}
 func DecodeDefaultPage(in []byte)(*DefaultPage,error){v,n,e:=DecodeDefaultPageAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
+func DecodeCompiledDefaultAt(in []byte,depth,limit int)(*CompiledDefault,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeCompiledDefault();return v,r.pos,e}
+func EncodeCompiledDefaultAt(v *CompiledDefault,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encCompiledDefault(nil,v,depth);if _,_,e:=DecodeCompiledDefaultAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodeCompiledDefault(v *CompiledDefault)[]byte{return append(EncodeCompiledDefaultAt(v,0),"\n"...)}
+func DecodeCompiledDefault(in []byte)(*CompiledDefault,error){v,n,e:=DecodeCompiledDefaultAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
+func DecodeCompiledDefaultPageAt(in []byte,depth,limit int)(*CompiledDefaultPage,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeCompiledDefaultPage();return v,r.pos,e}
+func EncodeCompiledDefaultPageAt(v *CompiledDefaultPage,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encCompiledDefaultPage(nil,v,depth);if _,_,e:=DecodeCompiledDefaultPageAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodeCompiledDefaultPage(v *CompiledDefaultPage)[]byte{return append(EncodeCompiledDefaultPageAt(v,0),"\n"...)}
+func DecodeCompiledDefaultPage(in []byte)(*CompiledDefaultPage,error){v,n,e:=DecodeCompiledDefaultPageAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
 
 func DecodeDefaultEditAt(in []byte,depth,limit int)(*DefaultEdit,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeDefaultEdit();return v,r.pos,e}
 func EncodeDefaultEditAt(v *DefaultEdit,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encDefaultEdit(nil,v,depth);if _,_,e:=DecodeDefaultEditAt(out,depth,64);e!=nil{panic(e)};return out}

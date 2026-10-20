@@ -71,7 +71,7 @@ func TestRevisionAdmissionAndUnknownMethodNoFallback(t *testing.T) {
 			}
 		}
 	}()
-	old := client.New(endpoint)
+	old := client.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
 	_, e = old.DecideForAtLeastRevisionContext(context.Background(), nativeSubject(t), action, "item", "rf1."+strings.Repeat("a", 32)+"."+strings.Repeat("b", 64)+".10")
 	var service *wire.ServiceError
 	if !errors.As(e, &service) || service.Code != wire.ServiceErrorCodeUnknownMethod {

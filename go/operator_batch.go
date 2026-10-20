@@ -14,6 +14,8 @@ import (
 // millisecond at the rights edit time.
 var ErrRuleDeadline = errors.New("rights: delegated permission deadline passed")
 
+const maxGroupedRules = 2
+
 // ChangeRules writes one or two same-target, same-permit rules in a single
 // conditional rights edit. The operator's explicit edit may replace opposite
 // rules; a delegated caller sets PreserveOtherSetter to protect the person's
@@ -24,31 +26,29 @@ func (p *DecisionPolicy) ChangeRules(expected string, rules []wire.PolicyRule, e
 
 // ChangeRulesContext keeps the outer grouped edit within its caller's context.
 func (p *DecisionPolicy) ChangeRulesContext(ctx context.Context, expected string, rules []wire.PolicyRule, edit RuleEdit, authorize func() error) (wire.PolicyEdit, error) {
-	return p.changeRules(ctx, expected, rules, edit, authorize, nil)
+	return p.changeRules(ctx, expected, rules, edit, authorize)
 }
 
-func (p *DecisionPolicy) changeRules(ctx context.Context, expected string, rules []wire.PolicyRule, edit RuleEdit, authorize func() error, receipt *operatorAllowReceipt) (wire.PolicyEdit, error) {
-	return p.changeRulesForPairing(ctx, expected, rules, edit, authorize, receipt, false)
-}
-
-// The native pairing entry alone permits heterogeneous exact resources. All
-// mutation, catalogue, revision, authorization and receipt handling stays here.
-func (p *DecisionPolicy) changeRulesForPairing(ctx context.Context, expected string, rules []wire.PolicyRule, edit RuleEdit, authorize func() error, receipt *operatorAllowReceipt, pairing bool) (wire.PolicyEdit, error) {
-	limit := 2
-	if pairing {
-		limit = MaxPermissionEffect
+func (p *DecisionPolicy) changeRules(ctx context.Context, expected string, rules []wire.PolicyRule, edit RuleEdit, authorize func() error) (wire.PolicyEdit, error) {
+	work, err := p.beginDecisionEdit(ctx)
+	if err != nil {
+		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeUnavailable}, err
 	}
-	return p.changeRulesBounded(ctx, expected, rules, edit, authorize, receipt, pairing, false, limit, nil)
+	defer work.finish()
+	return p.changeRulesBounded(ctx, work, expected, rules, edit, authorize, nil, false, false, maxGroupedRules, nil)
 }
 
-// fanout admits one action over distinct exact resources: the complete
-// legacy effect of one recorded answer that writes one rule per target.
-func (p *DecisionPolicy) changeRulesBounded(ctx context.Context, expected string, rules []wire.PolicyRule, edit RuleEdit, authorize func() error, receipt *operatorAllowReceipt, pairing, fanout bool, limit int, observe func(decisionFile, string)) (wire.PolicyEdit, error) {
+// The caller owns work admission through preparation and the save and report.
+// Pairing permits heterogeneous exact resources. Legacy fanout admits one
+// action over distinct exact resources, one rule per target.
+func (p *DecisionPolicy) changeRulesBounded(ctx context.Context, work *decisionEditAdmission, expected string, rules []wire.PolicyRule, edit RuleEdit, authorize func() error, receipt *operatorAllowReceipt, pairing, fanout bool, limit int, observe func(decisionFile, string)) (wire.PolicyEdit, error) {
 	providerSetup := receipt != nil && !pairing && providerFirstUseRules(rules)
+	bindHosts := receipt != nil && receipt.bindHosts
 	fanout = fanout && receipt != nil && !pairing && legacyFanout(rules)
 	if len(rules) < 1 || len(rules) > limit || edit.Permit == nil || !boundedDecisionString(expected, 128) ||
 		edit.TTL < 0 || edit.TTL > MaxRuleTTL || edit.TTL%time.Millisecond != 0 || !validWhy(edit.Why) ||
-		(edit.QuestionID != "" && (!boundedDecisionString(edit.QuestionID, 128) || !*edit.Permit)) {
+		(edit.QuestionID != "" && (!boundedDecisionString(edit.QuestionID, 128) || !*edit.Permit)) ||
+		edit.HostBinding != "" && (!bindHosts || !validSuppliedHostBinding(rules, edit.HostBinding)) {
 		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeInvalid}, nil
 	}
 	by, err := normalizeActor(edit.By)
@@ -109,8 +109,7 @@ func (p *DecisionPolicy) changeRulesBounded(ctx context.Context, expected string
 	}
 	result := wire.PolicyEdit{}
 	noWrite := errors.New("rights: grouped edit without write")
-	change := func(edit func([]byte) ([]byte, error)) error { return p.changeContext(ctx, edit) }
-	err = change(func(data []byte) ([]byte, error) {
+	err = work.save(ctx, func(data []byte) ([]byte, error) {
 		result = wire.PolicyEdit{}
 		for _, guard := range guards {
 			if err := guard(); err != nil {
@@ -185,8 +184,15 @@ func (p *DecisionPolicy) changeRulesBounded(ctx context.Context, expected string
 				continue
 			}
 			permit := rule.Permit
+			binding := ""
+			if bindHosts {
+				binding, err = p.runtimeHostBinding(f, rule.Resource, permit, edit.HostBinding)
+				if err != nil {
+					return nil, err
+				}
+			}
 			changed, err := applyDecisionRule(&f, rule.Subject, rule.Action, rule.Resource,
-				ruleChange{permit: &permit, by: by, at: now, ttl: ttl, why: edit.Why, exact: edit.Exact, questionID: edit.QuestionID})
+				ruleChange{permit: &permit, by: by, at: now, ttl: ttl, why: edit.Why, exact: edit.Exact, questionID: edit.QuestionID, hostBinding: binding})
 			if err != nil {
 				return nil, err
 			}

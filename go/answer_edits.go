@@ -15,6 +15,11 @@ import (
 // are untouched. The policy revision and operator authority are checked while
 // the state lock is held.
 func (p *DecisionPolicy) StopAnswerer(expected string, answerer wire.Subject, alsoRevokeGrants bool, authorize func() error) (wire.PolicyEdit, error) {
+	work := p.lifetime.beginWork()
+	if work == nil {
+		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeUnavailable}, errDecisionPolicyClosing
+	}
+	defer work.finish()
 	answerer, err := normalizeActor(answerer)
 	if err != nil || !boundedDecisionString(expected, 128) {
 		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeInvalid}, nil
@@ -27,7 +32,7 @@ func (p *DecisionPolicy) StopAnswerer(expected string, answerer wire.Subject, al
 	}
 	result := wire.PolicyEdit{}
 	noWrite := errors.New("rights: stop without write")
-	err = p.change(func(data []byte) ([]byte, error) {
+	err = p.changeAdmitted(context.Background(), func(data []byte) ([]byte, error) {
 		result = wire.PolicyEdit{}
 		if err := authorize(); err != nil {
 			return nil, err
@@ -74,17 +79,23 @@ func (p *DecisionPolicy) StopAnswerer(expected string, answerer wire.Subject, al
 // older content-hash revision is recreated. Old grants without an ID cannot
 // be selected by this operation.
 func (p *DecisionPolicy) RevokeAnswerPermits(expected string, answerer, target wire.Subject, actions []string, resource, questionID string, authorize func() error) (wire.PolicyEdit, error) {
+	ctx := context.Background()
+	work, err := p.beginDecisionEdit(ctx)
+	if err != nil {
+		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeUnavailable}, err
+	}
+	defer work.finish()
 	targets := make([]answerTarget, 0, len(actions))
 	for _, action := range actions {
 		targets = append(targets, answerTarget{action, resource})
 	}
-	return p.revokeAnswerPermits(context.Background(), expected, answerer, target, targets, questionID, authorize, 2, false, nil)
+	return p.revokeAnswerPermits(ctx, work, expected, answerer, target, targets, questionID, authorize, 2, false, nil)
 }
 
 // answerTarget is one exact rule an answer wrote: its action and resource.
 type answerTarget struct{ action, resource string }
 
-func (p *DecisionPolicy) revokeAnswerPermits(ctx context.Context, expected string, answerer, target wire.Subject, targets []answerTarget, questionID string, authorize func() error, limit int, anySetter bool, observe func(decisionFile, string)) (wire.PolicyEdit, error) {
+func (p *DecisionPolicy) revokeAnswerPermits(ctx context.Context, work *decisionEditAdmission, expected string, answerer, target wire.Subject, targets []answerTarget, questionID string, authorize func() error, limit int, anySetter bool, observe func(decisionFile, string)) (wire.PolicyEdit, error) {
 	answerer, ae := normalizeActor(answerer)
 	target, te := NormalizeDecisionSubject(target)
 	if !anySetter && ae != nil || te != nil || !boundedDecisionString(expected, 128) || !boundedDecisionString(questionID, 128) ||
@@ -104,7 +115,7 @@ func (p *DecisionPolicy) revokeAnswerPermits(ctx context.Context, expected strin
 	}
 	result := wire.PolicyEdit{}
 	noWrite := errors.New("rights: answer revoke without write")
-	err := p.changeContext(ctx, func(data []byte) ([]byte, error) {
+	err := work.save(ctx, func(data []byte) ([]byte, error) {
 		result = wire.PolicyEdit{}
 		if err := authorize(); err != nil {
 			return nil, err
@@ -126,11 +137,14 @@ func (p *DecisionPolicy) revokeAnswerPermits(ctx context.Context, expected strin
 		key := keyOnce()
 		now := p.now()
 		indices := make([]int, 0, len(targets))
+		// An answer's permit a publisher subject took over is revoked by its
+		// path as well (RIGHTS-A8).
+		bound, isBound := publisherBound(f, target)
 		for _, t := range targets {
 			index := -1
 			seen := false
 			for i, r := range f.Rules {
-				if sameTarget(r, target, t.action, t.resource, key) {
+				if sameTarget(r, target, t.action, t.resource, key) || isBound && sameTarget(r, bound, t.action, t.resource, key) {
 					if seen {
 						result = wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeConflict, Revision: currentRevision}
 						return nil, noWrite
