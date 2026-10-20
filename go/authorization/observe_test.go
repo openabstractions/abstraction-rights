@@ -119,6 +119,12 @@ func TestPolicyObserveRechecksAuthorityAndSourceAfterWake(t *testing.T) {
 				if err = os.Remove(path); err != nil {
 					t.Fatal(err)
 				}
+				// Advance stands for the service's own notice of the removal,
+				// which checks the state before it wakes observers. The policy's
+				// folder hold can report the removal later (decision_held.go).
+				if err = p.CheckState(context.Background()); !errors.Is(err, rights.ErrDecisionStateMissing) {
+					t.Fatal(err)
+				}
 			}
 			h.observationGate.Advance()
 			select {

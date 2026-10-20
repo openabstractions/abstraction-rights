@@ -5,7 +5,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/openabstractions/abstraction-identity/listen"
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -52,13 +51,11 @@ func (c *Operator) ObserveChangeRequestContext(ctx context.Context, id string, w
 	return result, nil
 }
 
-// A waiting call needs its observation interval plus time for framing. The
-// caller's context and explicit transport limits can still end the call sooner.
+// A waiting call's transport limit grows by its observation interval, as the
+// other observe clients do (listen.FrameClient.WithWait). The caller's
+// context deadline, when it has one, remains the whole budget.
 func (c *Operator) changeRequestClient(ctx context.Context, waitMS int64) *wire.AuthorizationOperatorClient {
-	transport := c.transport
-	if waitMS > 0 {
-		transport = transport.WithDefaults(listen.DefaultFrameTimeout+time.Duration(waitMS)*time.Millisecond, 0)
-	}
+	transport := c.transport.WithWait(time.Duration(waitMS) * time.Millisecond)
 	return wire.NewAuthorizationOperatorClient(transport.WithContext(ctx))
 }
 

@@ -89,6 +89,11 @@ func TestAuthorizationDirectDoesNotGrantRelay(t *testing.T) {
 	if e = os.WriteFile(path, []byte("corrupt"), 0600); e != nil {
 		t.Fatal(e)
 	}
+	// The writer's own notice checks the state; the policy's folder hold can
+	// report the write later (decision_held.go).
+	if e = p.CheckState(context.Background()); e == nil {
+		t.Fatal("CheckState read the held state after the file broke")
+	}
 	r, e = c.DecideForContext(context.Background(), s, action, "content")
 	if e != nil || r.Outcome != wire.DecisionOutcomeForbidden {
 		t.Fatal("relay authorization must precede storage", r, e)
