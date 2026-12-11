@@ -59,7 +59,10 @@ func TestAFullRegistrationShareLeavesTheRuntimesOwnWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	refused, err := p.EditAction(snapshot.Revision, "probe/over", true, operator, allow)
+	// The probe costs what the last fill action did, so the room the fill left can never take it;
+	// a shorter name fitted where the program path is longer in JSON, as on a Windows runner.
+	probe := "probe/" + strings.Repeat("o", len(fmt.Sprintf("fill/%s%05d", name, 0))-len("probe/"))
+	refused, err := p.EditAction(snapshot.Revision, probe, true, operator, allow)
 	if err != nil || refused.Outcome != wire.ActionEditOutcomeExhausted {
 		t.Fatalf("an operator registration past the share: %+v, %v", refused, err)
 	}
