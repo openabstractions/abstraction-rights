@@ -102,6 +102,21 @@ func (p *DecisionPolicy) savedHostBindingMatches(rule decisionRule) (bool, error
 // Legacy decisions ignore a mismatched permit without weakening applicable
 // Blocks, including when another spelling of the same program has a rule.
 func (p *DecisionPolicy) decidingHostRule(ctx context.Context, f decisionFile, subject wire.Subject, action, resource string, now time.Time, key programKeys) (rule decisionRule, found, bindingKnown, mismatch bool) {
+	rule, found, bindingKnown, mismatch = p.decidingStoredHostRule(ctx, f, subject, action, resource, now, key)
+	if found && p.revoking(rule) {
+		// A rule being revoked reads as absent: a Block on another rule
+		// still denies, and a default can still decide.
+		return decisionRule{}, false, bindingKnown, mismatch
+	}
+	return rule, found, bindingKnown, mismatch
+}
+
+// revoking reports a stored rule the host is revoking (Revoking).
+func (p *DecisionPolicy) revoking(r decisionRule) bool {
+	return p.Revoking != nil && p.Revoking(r.Subject, r.Action, r.Resource)
+}
+
+func (p *DecisionPolicy) decidingStoredHostRule(ctx context.Context, f decisionFile, subject wire.Subject, action, resource string, now time.Time, key programKeys) (rule decisionRule, found, bindingKnown, mismatch bool) {
 	name, host := hostResourceName(resource)
 	if !host {
 		rule, found := decidingRule(f.Rules, subject, action, resource, now, key)

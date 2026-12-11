@@ -35,11 +35,9 @@ const answerIdentityDecisionProfile = "rights-decisions@3"
 const previousDecisionProfile = "rights-decisions@2"
 const MaxDecisionBytes = 4 << 20
 const MaxDecisionRules = 4096
+// MaxDecisionActions bounds the action names of one operator@1 policy page.
+// The catalogue itself is bounded by MaxDecisionBytes.
 const MaxDecisionActions = 64
-
-// A policy can retain an earlier full catalogue beside this runtime's
-// installation actions. Only the operator@1 projection uses the wire bound.
-const maxRetainedDecisionActions = 2 * MaxDecisionActions
 
 // MaxRuleTTL bounds a rule's expiry after its edit time.
 const MaxRuleTTL = 365 * 24 * time.Hour
@@ -50,8 +48,25 @@ const MaxRuleWhy = 256
 // StampFormat is the UTC service time carried by provenance and expiry.
 const StampFormat = "2006-01-02T15:04:05.000Z"
 
-// ErrCatalogueFull reports a registration beyond MaxDecisionActions.
-var ErrCatalogueFull = errors.New("rights: catalogue holds the maximum number of actions")
+// ErrCatalogueFull reports a registration that would take the policy file past
+// MaxDecisionBytes.
+var ErrCatalogueFull = errors.New("rights: the permissions store is full (4 MiB)")
+
+// errStateBound reports an edit whose resulting file passes MaxDecisionBytes.
+var errStateBound = errors.New("rights: state byte bound")
+
+// fitsStore reports whether f, with extra bytes more, stays within the file's
+// bound.
+func fitsStore(f decisionFile, extra int) bool {
+	raw, err := json.Marshal(f)
+	return err == nil && len(raw)+extra <= MaxDecisionBytes
+}
+
+// actionCost is the encoded size an added registration takes in the file.
+func actionCost(entry registeredAction) int {
+	raw, _ := json.Marshal(entry)
+	return len(raw) + 1
+}
 
 type decisionRule struct {
 	Subject     wire.Subject `json:"subject"`
@@ -150,6 +165,10 @@ type DecisionPolicy struct {
 	// Permits on that host decide unavailable and Blocks stay in force until it
 	// is repaired. Assign before sharing; the callback reads the published view.
 	HostDamaged func(name string) bool
+	// Revoking, when set, names the rules a host is revoking and has not yet
+	// saved: each decision reads such a rule as absent. It must only read
+	// memory. Assign before the policy is shared.
+	Revoking func(subject wire.Subject, action, resource string) bool
 	// MetaHolder, when set, refuses a program as the holder of a class-scoped
 	// meta-rule (RIGHTS-R16). A host names its operator programs here, and
 	// any other program whose own rules optional cleanup must never take; the
@@ -238,7 +257,9 @@ type DecisionPolicy struct {
 // leases, inference's running operations. The functions run in the order they
 // were added and must not edit this policy. Each edit starts a reporting
 // round on its own goroutine. A rule expiry starts a round on the timer's
-// goroutine. A decision's publisher save starts a separate report. A
+// goroutine. A save a decision makes, a publisher or image pin move,
+// starts a separate report: no function runs on the deciding caller's
+// goroutine, so a caller may decide while holding a lock its function takes. A
 // publisher save during a round can make the report repeat all callbacks,
 // up to eight rounds. Callbacks run in order even when an earlier one fails.
 // The returned function removes changed from future rounds. An owner that
@@ -717,8 +738,8 @@ func LoadDecisionPolicy(path string, seed []string) (*DecisionPolicy, error) {
 	return LoadDecisionPolicyWithDefinitions(path, seed, nil)
 }
 func LoadDecisionPolicyWithDefinitions(path string, seed []string, definitions *DefinitionCatalog) (*DecisionPolicy, error) {
-	if len(seed) == 0 || len(seed) > MaxDecisionActions {
-		return nil, errors.New("rights: seed catalogue needs 1..64 actions")
+	if len(seed) == 0 {
+		return nil, errors.New("rights: seed catalogue needs an action")
 	}
 	seed = slices.Clone(seed)
 	slices.Sort(seed)
@@ -810,7 +831,7 @@ func (p *DecisionPolicy) decodeDecision(data []byte) (decisionFile, error) {
 	if version == 8 && f.Order == nil || f.Order != nil && (version < 8 || !validDecisionOrder(f.Order)) {
 		return f, errors.New("rights: invalid decision order")
 	}
-	if version < 2 || len(f.Rules) > MaxDecisionRules || len(f.Actions) > maxRetainedDecisionActions || len(f.AppliedOperatorAnswers) > MaxAppliedOperatorAnswers || (version < 4 && len(f.AppliedOperatorAnswers) != 0) || len(f.Descriptions) > maxRetainedDecisionActions || (version < 5 && len(f.Descriptions) != 0) || (version < 7 && len(f.DefaultSwitches) != 0) {
+	if version < 2 || len(f.Rules) > MaxDecisionRules || len(f.AppliedOperatorAnswers) > MaxAppliedOperatorAnswers || (version < 4 && len(f.AppliedOperatorAnswers) != 0) || (version < 5 && len(f.Descriptions) != 0) || (version < 7 && len(f.DefaultSwitches) != 0) {
 		return f, errors.New("rights: incompatible decision state")
 	}
 	if e := validDefaultSwitches(f.DefaultSwitches); e != nil {
@@ -1162,7 +1183,7 @@ func (p *DecisionPolicy) checkedChange(edit func([]byte) ([]byte, error)) func([
 			return next, err
 		}
 		if len(next) > MaxDecisionBytes {
-			return nil, errors.New("rights: state byte bound")
+			return nil, errStateBound
 		}
 		var stampErr error
 		next, stampErr = p.orderChange(data, next)
@@ -1170,7 +1191,7 @@ func (p *DecisionPolicy) checkedChange(edit func([]byte) ([]byte, error)) func([
 			return nil, stampErr
 		}
 		if len(next) > MaxDecisionBytes {
-			return nil, errors.New("rights: state byte bound")
+			return nil, errStateBound
 		}
 		decoded, err := p.decodeDecision(next)
 		if err != nil {
@@ -1283,7 +1304,7 @@ func (p *DecisionPolicy) RegisterAction(action string) error {
 // ConfigureInstallationActions reserves the runtime's compiled action names
 // before it enables revision decisions or shares the policy. Only native
 // registration can fill a reserved slot. Return the names that could not be
-// reserved without exceeding the compiled catalogue's bound.
+// reserved: those with invalid names.
 func (p *DecisionPolicy) ConfigureInstallationActions(actions []string) (accepted, refused []string) {
 	var extra []string
 	for _, action := range actions {
@@ -1295,10 +1316,6 @@ func (p *DecisionPolicy) ConfigureInstallationActions(actions []string) (accepte
 			continue
 		}
 		if !slices.Contains(p.seed, action) {
-			if len(p.seed)+len(extra) == MaxDecisionActions {
-				refused = append(refused, action)
-				continue
-			}
 			extra = append(extra, action)
 		}
 		accepted = append(accepted, action)
@@ -1308,21 +1325,11 @@ func (p *DecisionPolicy) ConfigureInstallationActions(actions []string) (accepte
 	return accepted, refused
 }
 
-func (p *DecisionPolicy) actionCatalogueFull(catalogue []string) bool {
-	used := len(catalogue)
-	for _, action := range p.installationActions {
-		if !slices.Contains(catalogue, action) {
-			used++
-		}
-	}
-	return used >= MaxDecisionActions
-}
-
 // RegisterActions registers each action as RegisterAction does, in one edit:
 // a runtime registers its whole catalogue with one write. Actions already in
-// the catalogue write nothing. When the catalogue fills, native installation
-// actions can still fill their reserved places. Other new actions are refused
-// and ErrCatalogueFull reports that the registration was partial.
+// the catalogue write nothing. An action that would take the file past
+// MaxDecisionBytes is refused, and ErrCatalogueFull reports that the
+// registration was partial.
 func (p *DecisionPolicy) RegisterActions(actions []string) error {
 	work := p.lifetime.beginWork()
 	if work == nil {
@@ -1346,17 +1353,27 @@ func (p *DecisionPolicy) RegisterActions(actions []string) error {
 		}
 		full = false
 		added := false
+		raw, e := json.Marshal(f)
+		if e != nil {
+			return nil, e
+		}
+		size := len(raw)
+		held := map[string]bool{}
+		for _, action := range p.catalogue(f) {
+			held[action] = true
+		}
 		for _, action := range actions {
-			catalogue := p.catalogue(f)
-			if slices.Contains(catalogue, action) {
+			if held[action] {
 				continue
 			}
-			if len(f.Actions) >= maxRetainedDecisionActions ||
-				p.actionCatalogueFull(catalogue) && !slices.Contains(p.installationActions, action) {
+			entry := registeredAction{Action: action, By: p.native, At: at}
+			if size+actionCost(entry) > MaxDecisionBytes {
 				full = true
 				continue
 			}
-			addAction(&f, registeredAction{Action: action, By: p.native, At: at})
+			addAction(&f, entry)
+			held[action] = true
+			size += actionCost(entry)
 			added = true
 		}
 		if !added {
@@ -1368,7 +1385,7 @@ func (p *DecisionPolicy) RegisterActions(actions []string) error {
 		f.Profile = DecisionProfile
 		return json.Marshal(f)
 	})
-	if err == nil && full {
+	if errors.Is(err, errStateBound) || err == nil && full {
 		return ErrCatalogueFull
 	}
 	return err
@@ -1388,8 +1405,8 @@ func (p *DecisionPolicy) Catalogue() ([]string, error) {
 	return p.catalogue(f), nil
 }
 func addAction(f *decisionFile, entry registeredAction) {
-	f.Actions = append(f.Actions, entry)
-	slices.SortFunc(f.Actions, func(a, b registeredAction) int { return strings.Compare(a.Action, b.Action) })
+	i, _ := slices.BinarySearchFunc(f.Actions, entry.Action, func(a registeredAction, action string) int { return strings.Compare(a.Action, action) })
+	f.Actions = slices.Insert(f.Actions, i, entry)
 }
 func (p *DecisionPolicy) Decide(subject wire.Subject, action, resource string) wire.Decision {
 	return p.DecideContext(context.Background(), subject, action, resource)

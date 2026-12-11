@@ -349,3 +349,39 @@ func (p *DecisionPolicy) reportLastPublisherChanges() {
 		p.Logger.Warn("rights final publisher settlement incomplete", "error", err)
 	}
 }
+
+// saveDecidedChange is the save a decision makes of its own accord, such as
+// moving an image pin. The decision returns once the state is saved; the
+// OnChange functions run for it on a separate goroutine, never on the
+// deciding caller's, which may hold a lock one of them takes. The next
+// decision reads the saved state, whether or not that report has run.
+func (p *DecisionPolicy) saveDecidedChange(ctx context.Context, edit func([]byte) ([]byte, error)) error {
+	work := p.lifetime.beginWork()
+	if work == nil {
+		return errDecisionPolicyClosing
+	}
+	defer work.finish()
+	r := &p.publisherReports
+	r.mu.Lock()
+	if r.active == 0 {
+		r.settled = make(chan struct{})
+	}
+	r.active++
+	r.mu.Unlock()
+	var outcome decisionSaveOutcome
+	defer func() {
+		r.mu.Lock()
+		if outcome == decisionSaveWritten || outcome == decisionSaveUnclear {
+			r.saved++
+		}
+		r.active--
+		if r.active == 0 {
+			close(r.settled)
+		}
+		r.mu.Unlock()
+		if outcome == decisionSaveWritten || outcome == decisionSaveUnclear {
+			p.requestPublisherReport(work.deferReport(outcome))
+		}
+	}()
+	return p.saveContext(ctx, edit, &outcome)
+}

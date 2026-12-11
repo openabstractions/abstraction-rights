@@ -416,16 +416,18 @@ class PolicyRule:
 @dataclasses.dataclass(kw_only=True)
 class PolicyPage:
     """Latest-policy enumeration: 1..64 requested rules and at most 256 KiB encoded
-    reply, including catalogue, cursor and indentation. Catalogue is the
-    configured seed plus registered actions, sorted, bounded to 64 actions of
-    128 bytes. Rules are every retained rule, including expired rules the next
-    write removes; ReadRule reports expiry and provenance. Page carries the
-    exact durable content revision. A noncomplete page has a nonempty next
-    cursor. Refusals have empty revision/catalog/rules/next and complete=false.
-    Cursors are at most 256 UTF-8 bytes, bind receiving account/program and host
-    epoch/revision, and return gap after change/restart/scope mismatch. Restart
-    from empty cursor. No immutable multipage snapshot or historical change
-    replay is promised."""
+    reply, including catalogue, cursor and indentation. Catalog names the
+    actions of this page: every action its rules name, then the seed and
+    installation actions, then other registered actions by name, sorted, at most
+    64 names of 128 bytes. Pages together carry every rule. Read the whole
+    catalogue with ListActionDescriptions. Rules are every retained rule,
+    including expired rules the next write removes; ReadRule reports expiry and
+    provenance. Page carries the exact durable content revision. A noncomplete
+    page has a nonempty next cursor. Refusals have empty
+    revision/catalog/rules/next and complete=false. Cursors are at most 256
+    UTF-8 bytes, bind receiving account/program and host epoch/revision, and
+    return gap after change/restart/scope mismatch. Restart from empty cursor.
+    No immutable multipage snapshot or historical change replay is promised."""
 
     outcome: PolicyPageOutcome | None = None
     revision: str = ""
@@ -764,6 +766,41 @@ class ChangeRequestPage:
 
     outcome: PolicyPageOutcome | None = None
     requests: list[ChangeRequestState] = dataclasses.field(default_factory=list)
+
+
+@dataclasses.dataclass(kw_only=True)
+class SetRulesChange:
+    """Several permits for one app that the person allows with one answer
+    (RIGHTS-O17). rules holds 1..64 permits for one subject, each with its own
+    action and resource; ttl_ms and why apply to all of them with SetRuleFor's
+    bounds. An empty expected_revision applies at the revision current when the
+    change is applied; a nonempty one conflicts when the policy changed. Allow
+    writes all of them in one edit or none."""
+
+    expected_revision: str = ""
+    rules: list[PolicyRule] = dataclasses.field(default_factory=list)
+    ttl_ms: int = 0
+    why: str = ""
+
+
+@dataclasses.dataclass(kw_only=True)
+class SetRulesRequest:
+    """One set request as the service holds it. state is the request's outcome, id,
+    revision, expiry and exemption, with state.change absent; change is the set
+    the person was asked about. unknown, invalid, forbidden and unavailable
+    carry no change."""
+
+    state: ChangeRequestState = dataclasses.field(default_factory=ChangeRequestState)
+    change: SetRulesChange | None = None
+
+
+@dataclasses.dataclass(kw_only=True)
+class SetRulesRequestPage:
+    """The set requests this operator program made that the service still holds,
+    newest first, at most 64. Refusals carry none."""
+
+    outcome: PolicyPageOutcome | None = None
+    requests: list[SetRulesRequest] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -1152,6 +1189,17 @@ class _AuthorizationOperatorListChangeRequestsArguments:
 
 
 @dataclasses.dataclass(kw_only=True)
+class _AuthorizationOperatorRequestSetRulesArguments:
+    change: SetRulesChange = dataclasses.field(default_factory=SetRulesChange)
+    wait_ms: int = 0
+
+
+@dataclasses.dataclass(kw_only=True)
+class _AuthorizationOperatorListSetRulesRequestsArguments:
+    pass
+
+
+@dataclasses.dataclass(kw_only=True)
 class _AuthorizationOperatorSetDefaultArguments:
     expected_revision: str = ""
     name: str = ""
@@ -1385,6 +1433,16 @@ class _AuthorizationOperatorObserveChangeRequestResult:
 @dataclasses.dataclass(kw_only=True)
 class _AuthorizationOperatorListChangeRequestsResult:
     value: ChangeRequestPage = dataclasses.field(default_factory=ChangeRequestPage)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _AuthorizationOperatorRequestSetRulesResult:
+    value: SetRulesRequest = dataclasses.field(default_factory=SetRulesRequest)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _AuthorizationOperatorListSetRulesRequestsResult:
+    value: SetRulesRequestPage = dataclasses.field(default_factory=SetRulesRequestPage)
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -2652,6 +2710,92 @@ def _write_change_request_page(out, v, depth):
     out += b"}"
 
 
+def _write_set_rules_change(out, v, depth):
+    if isinstance(v.expected_revision, str):
+        _size = len(v.expected_revision.encode("utf-8", "surrogatepass"))
+        if _size > 128: raise Refusal("bad_value", 0)
+    if isinstance(v.expected_revision, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.expected_revision): raise Refusal("bad_value", 0)
+    if isinstance(v.rules, list):
+        _size = len(v.rules)
+        if _size < 1 or _size > 64: raise Refusal("bad_value", 0)
+    if type(v.ttl_ms) is not int: raise Refusal("wrong_type", 0)
+    if v.ttl_ms < 0 or v.ttl_ms > 31536000000: raise Refusal("bad_value", 0)
+    if isinstance(v.why, str):
+        _size = len(v.why.encode("utf-8", "surrogatepass"))
+        if _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.why, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.why): raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "expected_revision")
+    out += b": "
+    _esc(out, v.expected_revision)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "rules")
+    out += b": "
+    _write_list(out, v.rules, depth + 1, _write_policy_rule)
+    if v.ttl_ms != 0:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "ttl_ms")
+        out += b": "
+        _num(out, v.ttl_ms)
+    if v.why:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "why")
+        out += b": "
+        _esc(out, v.why)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_set_rules_request(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "state")
+    out += b": "
+    _write_change_request_state(out, v.state, depth + 1)
+    if v.change is not None:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "change")
+        out += b": "
+        _write_set_rules_change(out, v.change, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_set_rules_request_page(out, v, depth):
+    if isinstance(v.requests, list):
+        _size = len(v.requests)
+        if _size > 64: raise Refusal("bad_value", 0)
+    _closed_enum(PolicyPageOutcome, v.outcome)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "outcome")
+    out += b": "
+    _esc(out, v.outcome)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "requests")
+    out += b": "
+    _write_list(out, v.requests, depth + 1, _write_set_rules_request)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
 def _write_permission_key(out, v, depth):
     out += b"{"
     out += b"\n"
@@ -3862,6 +4006,31 @@ def _write_oa_authorization_operator_list_change_requests_arguments(out, v, dept
     out += b"}"
 
 
+def _write_oa_authorization_operator_request_set_rules_arguments(out, v, depth):
+    if type(v.wait_ms) is not int: raise Refusal("wrong_type", 0)
+    if v.wait_ms < 0 or v.wait_ms > 30000: raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "change")
+    out += b": "
+    _write_set_rules_change(out, v.change, depth + 1)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "wait_ms")
+    out += b": "
+    _num(out, v.wait_ms)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_authorization_operator_list_set_rules_requests_arguments(out, v, depth):
+    out += b"{"
+    out += b"}"
+
+
 def _write_oa_authorization_operator_set_default_arguments(out, v, depth):
     out += b"{"
     out += b"\n"
@@ -4538,6 +4707,30 @@ def _write_oa_authorization_operator_list_change_requests_result(out, v, depth):
     _esc(out, "value")
     out += b": "
     _write_change_request_page(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_authorization_operator_request_set_rules_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_set_rules_request(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_authorization_operator_list_set_rules_requests_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_set_rules_request_page(out, v.value, depth + 1)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -6931,6 +7124,163 @@ def _read_change_request_page(r):
     return v
 
 
+def _read_set_rules_change(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = SetRulesChange()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "expected_revision":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.expected_revision = r.string()
+            elif key == "rules":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.rules = _read_list(r, _read_policy_rule)
+            elif key == "ttl_ms":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.ttl_ms = r.integer(-9223372036854775808, 9223372036854775807)
+            elif key == "why":
+                if seen & 8:
+                    raise r.refuse("duplicate_field")
+                seen |= 8
+                v.why = r.string()
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 3 != 3:
+        raise r.refuse("missing_field")
+    _size = len(v.expected_revision.encode("utf-8", "surrogatepass"))
+    if _size > 128: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.expected_revision): raise r.refuse("bad_value")
+    _size = len(v.rules)
+    if _size < 1 or _size > 64: raise r.refuse("bad_value")
+    if v.ttl_ms < 0 or v.ttl_ms > 31536000000: raise r.refuse("bad_value")
+    _size = len(v.why.encode("utf-8", "surrogatepass"))
+    if _size > 256: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.why): raise r.refuse("bad_value")
+    return v
+
+
+def _read_set_rules_request(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = SetRulesRequest()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "state":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.state = _read_change_request_state(r)
+            elif key == "change":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.change = _read_set_rules_change(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
+def _read_set_rules_request_page(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = SetRulesRequestPage()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "outcome":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.outcome = r.string()
+            elif key == "requests":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.requests = _read_list(r, _read_set_rules_request)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 3 != 3:
+        raise r.refuse("missing_field")
+    _size = len(v.requests)
+    if _size > 64: raise r.refuse("bad_value")
+    try:
+        v.outcome = PolicyPageOutcome(v.outcome)
+    except ValueError:
+        raise r.refuse("bad_enum") from None
+    return v
+
+
 def _read_permission_key(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -9268,6 +9618,85 @@ def _read_oa_authorization_operator_list_change_requests_arguments(r):
     return v
 
 
+def _read_oa_authorization_operator_request_set_rules_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _AuthorizationOperatorRequestSetRulesArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "change":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.change = _read_set_rules_change(r)
+            elif key == "wait_ms":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.wait_ms = r.integer(-9223372036854775808, 9223372036854775807)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 3 != 3:
+        raise r.refuse("missing_field")
+    if v.wait_ms < 0 or v.wait_ms > 30000: raise r.refuse("bad_value")
+    return v
+
+
+def _read_oa_authorization_operator_list_set_rules_requests_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _AuthorizationOperatorListSetRulesRequestsArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if False:
+                pass
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    return v
+
+
 def _read_oa_authorization_operator_set_default_arguments(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -11022,6 +11451,84 @@ def _read_oa_authorization_operator_list_change_requests_result(r):
     return v
 
 
+def _read_oa_authorization_operator_request_set_rules_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _AuthorizationOperatorRequestSetRulesResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_set_rules_request(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
+def _read_oa_authorization_operator_list_set_rules_requests_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _AuthorizationOperatorListSetRulesRequestsResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_set_rules_request_page(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
 def _read_oa_authorization_operator_set_default_result(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -11648,6 +12155,9 @@ _JSON_RECORDS = {
     PolicyChange: (_write_policy_change, _read_policy_change),
     ChangeRequestState: (_write_change_request_state, _read_change_request_state),
     ChangeRequestPage: (_write_change_request_page, _read_change_request_page),
+    SetRulesChange: (_write_set_rules_change, _read_set_rules_change),
+    SetRulesRequest: (_write_set_rules_request, _read_set_rules_request),
+    SetRulesRequestPage: (_write_set_rules_request_page, _read_set_rules_request_page),
     PermissionKey: (_write_permission_key, _read_permission_key),
     ResourceSelector: (_write_resource_selector, _read_resource_selector),
     PermissionSelection: (_write_permission_selection, _read_permission_selection),
@@ -12062,6 +12572,9 @@ _SERVICE_RECORDS = {
     "PolicyChange": (PolicyChange, [("kind", "enum", "never"), ("expected_revision", "string", "never"), ("rule", "PolicyRule", "absent"), ("ttl_ms", "i64", "zero"), ("why", "string", "zero"), ("name", "string", "zero"), ("on", "bool", "zero"), ("action", "string", "zero"), ("program", "string", "zero"), ("rules", "list<PolicyRule>", "zero"), ("address", "string", "zero"), ]),
     "ChangeRequestState": (ChangeRequestState, [("outcome", "enum", "never"), ("id", "string", "never"), ("revision", "string", "never"), ("change", "PolicyChange", "absent"), ("expires", "string", "never"), ("exempt", "bool", "never"), ]),
     "ChangeRequestPage": (ChangeRequestPage, [("outcome", "enum", "never"), ("requests", "list<ChangeRequestState>", "never"), ]),
+    "SetRulesChange": (SetRulesChange, [("expected_revision", "string", "never"), ("rules", "list<PolicyRule>", "never"), ("ttl_ms", "i64", "zero"), ("why", "string", "zero"), ]),
+    "SetRulesRequest": (SetRulesRequest, [("state", "ChangeRequestState", "never"), ("change", "SetRulesChange", "absent"), ]),
+    "SetRulesRequestPage": (SetRulesRequestPage, [("outcome", "enum", "never"), ("requests", "list<SetRulesRequest>", "never"), ]),
     "PermissionKey": (PermissionKey, [("action", "string", "never"), ("resource_profile", "string", "never"), ]),
     "ResourceSelector": (ResourceSelector, [("kind", "enum", "never"), ("target", "binary", "absent"), ]),
     "PermissionSelection": (PermissionSelection, [("permission", "PermissionKey", "never"), ("selector", "ResourceSelector", "never"), ]),
@@ -12107,6 +12620,8 @@ _SERVICE_RECORDS = {
     "OAAuthorizationOperatorRequestChangeArguments": (_AuthorizationOperatorRequestChangeArguments, [("change", "PolicyChange", "never"), ("wait_ms", "i64", "never"), ]),
     "OAAuthorizationOperatorObserveChangeRequestArguments": (_AuthorizationOperatorObserveChangeRequestArguments, [("id", "string", "never"), ("wait_ms", "i64", "never"), ]),
     "OAAuthorizationOperatorListChangeRequestsArguments": (_AuthorizationOperatorListChangeRequestsArguments, []),
+    "OAAuthorizationOperatorRequestSetRulesArguments": (_AuthorizationOperatorRequestSetRulesArguments, [("change", "SetRulesChange", "never"), ("wait_ms", "i64", "never"), ]),
+    "OAAuthorizationOperatorListSetRulesRequestsArguments": (_AuthorizationOperatorListSetRulesRequestsArguments, []),
     "OAAuthorizationOperatorSetDefaultArguments": (_AuthorizationOperatorSetDefaultArguments, [("expected_revision", "string", "never"), ("name", "string", "never"), ("on", "bool", "never"), ]),
     "OASelectorAuthorizationListPermissionDefinitionsArguments": (_SelectorAuthorizationListPermissionDefinitionsArguments, [("cursor", "string", "never"), ("limit", "i64", "never"), ]),
     "OASelectorAuthorizationListPermissionBundlesArguments": (_SelectorAuthorizationListPermissionBundlesArguments, [("cursor", "string", "never"), ("limit", "i64", "never"), ]),
@@ -12148,6 +12663,8 @@ _SERVICE_RECORDS = {
     "OAAuthorizationOperatorRequestChangeResult": (_AuthorizationOperatorRequestChangeResult, [("value", "ChangeRequestState", "never"), ]),
     "OAAuthorizationOperatorObserveChangeRequestResult": (_AuthorizationOperatorObserveChangeRequestResult, [("value", "ChangeRequestState", "never"), ]),
     "OAAuthorizationOperatorListChangeRequestsResult": (_AuthorizationOperatorListChangeRequestsResult, [("value", "ChangeRequestPage", "never"), ]),
+    "OAAuthorizationOperatorRequestSetRulesResult": (_AuthorizationOperatorRequestSetRulesResult, [("value", "SetRulesRequest", "never"), ]),
+    "OAAuthorizationOperatorListSetRulesRequestsResult": (_AuthorizationOperatorListSetRulesRequestsResult, [("value", "SetRulesRequestPage", "never"), ]),
     "OAAuthorizationOperatorSetDefaultResult": (_AuthorizationOperatorSetDefaultResult, [("value", "DefaultEdit", "never"), ]),
     "OASelectorAuthorizationListPermissionDefinitionsResult": (_SelectorAuthorizationListPermissionDefinitionsResult, [("value", "PermissionDefinitionPage", "never"), ]),
     "OASelectorAuthorizationListPermissionBundlesResult": (_SelectorAuthorizationListPermissionBundlesResult, [("value", "PermissionBundlePage", "never"), ]),
@@ -12557,12 +13074,29 @@ class AuthorizationOperator:
     def observe_change_request(self, id: str, wait_ms: int) -> ChangeRequestState:
         """Wait up to wait_ms for one request this operator program made to settle
         and report its state (RIGHTS-O17). A request of another program, or one
-        the service no longer holds, is unknown."""
+        the service no longer holds, is unknown. A set request reads with change
+        absent; ListSetRulesRequests shows its permits."""
         raise NotImplementedError
 
     def list_change_requests(self) -> ChangeRequestPage:
         """List the change requests this operator program made that the service
-        still holds (RIGHTS-O17)."""
+        still holds (RIGHTS-O17). Set requests are listed by
+        ListSetRulesRequests."""
+        raise NotImplementedError
+
+    def request_set_rules(self, change: SetRulesChange, wait_ms: int) -> SetRulesRequest:
+        """Request several permits for one app as one change (RIGHTS-O17): one
+        request, one question in the person-only popup, and one edit on Allow.
+        The call waits up to wait_ms for the answer and then returns pending
+        with the request id; ObserveChangeRequest follows it. An identical
+        pending request is joined. An elevated caller is exempt as for
+        RequestChange. An earlier operator@1 service returns unknown_method; a
+        caller must not fall back to a direct edit or to one request per permit."""
+        raise NotImplementedError
+
+    def list_set_rules_requests(self) -> SetRulesRequestPage:
+        """List the set requests this operator program made that the service still
+        holds (RIGHTS-O17)."""
         raise NotImplementedError
 
     def set_default(self, expected_revision: str, name: str, on: bool) -> DefaultEdit:
@@ -12836,6 +13370,26 @@ class AuthorizationOperatorClient(AuthorizationOperator):
         _result = _service_decode(_read_oa_authorization_operator_list_change_requests_result, _payload, 1)
         return _result.value
 
+    def request_set_rules(self, change: SetRulesChange, wait_ms: int) -> SetRulesRequest:
+        _service_check("SetRulesChange", change)
+        _service_check("i64", wait_ms)
+        _args = _AuthorizationOperatorRequestSetRulesArguments()
+        _args.change = change
+        _args.wait_ms = wait_ms
+        _arguments = _service_encode(_write_oa_authorization_operator_request_set_rules_arguments, _args, 1)
+        _service_decode(_read_oa_authorization_operator_request_set_rules_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@1", "RequestSetRules", _arguments), "abstraction.rights/operator@1", "RequestSetRules")
+        _result = _service_decode(_read_oa_authorization_operator_request_set_rules_result, _payload, 1)
+        return _result.value
+
+    def list_set_rules_requests(self) -> SetRulesRequestPage:
+        _args = _AuthorizationOperatorListSetRulesRequestsArguments()
+        _arguments = _service_encode(_write_oa_authorization_operator_list_set_rules_requests_arguments, _args, 1)
+        _service_decode(_read_oa_authorization_operator_list_set_rules_requests_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@1", "ListSetRulesRequests", _arguments), "abstraction.rights/operator@1", "ListSetRulesRequests")
+        _result = _service_decode(_read_oa_authorization_operator_list_set_rules_requests_result, _payload, 1)
+        return _result.value
+
     def set_default(self, expected_revision: str, name: str, on: bool) -> DefaultEdit:
         _service_check("string", expected_revision)
         _service_check("string", name)
@@ -12924,6 +13478,10 @@ class AuthorizationOperatorDispatcher:
             raise DispatchError("wrong_mode")
         if request.method == "ListChangeRequests":
             raise DispatchError("wrong_mode")
+        if request.method == "RequestSetRules":
+            raise DispatchError("wrong_mode")
+        if request.method == "ListSetRulesRequests":
+            raise DispatchError("wrong_mode")
         if request.method == "SetDefault":
             raise DispatchError("wrong_mode")
         raise DispatchError("unknown_method")
@@ -12996,6 +13554,12 @@ class AuthorizationOperatorDispatcher:
             if request.method == "ListChangeRequests":
                 args = _service_decode(_read_oa_authorization_operator_list_change_requests_arguments, request.arguments, 1)
                 return _service_reply(request, self._invoke_list_change_requests(args))
+            if request.method == "RequestSetRules":
+                args = _service_decode(_read_oa_authorization_operator_request_set_rules_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_request_set_rules(args))
+            if request.method == "ListSetRulesRequests":
+                args = _service_decode(_read_oa_authorization_operator_list_set_rules_requests_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_list_set_rules_requests(args))
             if request.method == "SetDefault":
                 args = _service_decode(_read_oa_authorization_operator_set_default_arguments, request.arguments, 1)
                 return _service_reply(request, self._invoke_set_default(args))
@@ -13213,6 +13777,28 @@ class AuthorizationOperatorDispatcher:
             _handler_failed("abstraction.rights/operator@1", "ListChangeRequests")
             raise ServiceError("internal", "handler failed") from None
         payload = _service_result(_AuthorizationOperatorListChangeRequestsResult, _write_oa_authorization_operator_list_change_requests_result, _read_oa_authorization_operator_list_change_requests_result, "ChangeRequestPage", result)
+        return payload
+
+    def _invoke_request_set_rules(self, args):
+        try:
+            result = self.handler.request_set_rules(args.change, args.wait_ms)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@1", "RequestSetRules")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationOperatorRequestSetRulesResult, _write_oa_authorization_operator_request_set_rules_result, _read_oa_authorization_operator_request_set_rules_result, "SetRulesRequest", result)
+        return payload
+
+    def _invoke_list_set_rules_requests(self, args):
+        try:
+            result = self.handler.list_set_rules_requests()
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@1", "ListSetRulesRequests")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationOperatorListSetRulesRequestsResult, _write_oa_authorization_operator_list_set_rules_requests_result, _read_oa_authorization_operator_list_set_rules_requests_result, "SetRulesRequestPage", result)
         return payload
 
     def _invoke_set_default(self, args):
@@ -13902,6 +14488,9 @@ _NAMED_RECORDS = {
     "PolicyChange": (PolicyChange, [("kind", "enum", "never"), ("expected_revision", "string", "never"), ("rule", "PolicyRule", "absent"), ("ttl_ms", "i64", "zero"), ("why", "string", "zero"), ("name", "string", "zero"), ("on", "bool", "zero"), ("action", "string", "zero"), ("program", "string", "zero"), ("rules", "list<PolicyRule>", "zero"), ("address", "string", "zero"), ]),
     "ChangeRequestState": (ChangeRequestState, [("outcome", "enum", "never"), ("id", "string", "never"), ("revision", "string", "never"), ("change", "PolicyChange", "absent"), ("expires", "string", "never"), ("exempt", "bool", "never"), ]),
     "ChangeRequestPage": (ChangeRequestPage, [("outcome", "enum", "never"), ("requests", "list<ChangeRequestState>", "never"), ]),
+    "SetRulesChange": (SetRulesChange, [("expected_revision", "string", "never"), ("rules", "list<PolicyRule>", "never"), ("ttl_ms", "i64", "zero"), ("why", "string", "zero"), ]),
+    "SetRulesRequest": (SetRulesRequest, [("state", "ChangeRequestState", "never"), ("change", "SetRulesChange", "absent"), ]),
+    "SetRulesRequestPage": (SetRulesRequestPage, [("outcome", "enum", "never"), ("requests", "list<SetRulesRequest>", "never"), ]),
     "PermissionKey": (PermissionKey, [("action", "string", "never"), ("resource_profile", "string", "never"), ]),
     "ResourceSelector": (ResourceSelector, [("kind", "enum", "never"), ("target", "binary", "absent"), ]),
     "PermissionSelection": (PermissionSelection, [("permission", "PermissionKey", "never"), ("selector", "ResourceSelector", "never"), ]),
@@ -14096,6 +14685,18 @@ def _check_change_request_state(v, depth=0, limit=_DEPTH_LIMIT):
 
 def _check_change_request_page(v, depth=0, limit=_DEPTH_LIMIT):
     _named_check("ChangeRequestPage", v, depth, min(limit, _DEPTH_LIMIT))
+
+
+def _check_set_rules_change(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("SetRulesChange", v, depth, min(limit, _DEPTH_LIMIT))
+
+
+def _check_set_rules_request(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("SetRulesRequest", v, depth, min(limit, _DEPTH_LIMIT))
+
+
+def _check_set_rules_request_page(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("SetRulesRequestPage", v, depth, min(limit, _DEPTH_LIMIT))
 
 
 def _check_permission_key(v, depth=0, limit=_DEPTH_LIMIT):
@@ -15228,6 +15829,111 @@ def encode_change_request_page(v):
 
 def decode_change_request_page(data):
     v, n = _decode_change_request_page_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
+def _decode_set_rules_change_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_set_rules_change(r)
+    return v, r.pos
+
+
+def _encode_set_rules_change_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_set_rules_change(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_set_rules_change(out, v, depth)
+    _decode_set_rules_change_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_set_rules_change(v):
+    return _encode_set_rules_change_at(v, 0) + "\n".encode()
+
+
+def decode_set_rules_change(data):
+    v, n = _decode_set_rules_change_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
+def _decode_set_rules_request_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_set_rules_request(r)
+    return v, r.pos
+
+
+def _encode_set_rules_request_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_set_rules_request(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_set_rules_request(out, v, depth)
+    _decode_set_rules_request_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_set_rules_request(v):
+    return _encode_set_rules_request_at(v, 0) + "\n".encode()
+
+
+def decode_set_rules_request(data):
+    v, n = _decode_set_rules_request_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
+def _decode_set_rules_request_page_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_set_rules_request_page(r)
+    return v, r.pos
+
+
+def _encode_set_rules_request_page_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_set_rules_request_page(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_set_rules_request_page(out, v, depth)
+    _decode_set_rules_request_page_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_set_rules_request_page(v):
+    return _encode_set_rules_request_page_at(v, 0) + "\n".encode()
+
+
+def decode_set_rules_request_page(data):
+    v, n = _decode_set_rules_request_page_at(data, 0, _DEPTH_LIMIT)
     r = _Reader(bytes(data))
     r.pos = n
     r.ws()

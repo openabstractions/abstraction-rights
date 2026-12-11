@@ -2,7 +2,6 @@ package rights
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -68,21 +67,21 @@ func TestRegisterActionsWritesOnce(t *testing.T) {
 	}
 }
 
-func TestRegisterActionsStopsAtFullCatalogue(t *testing.T) {
+func TestRegisterActionsHasNoCountOfActions(t *testing.T) {
 	f := newMetaFixture(t)
 	catalogue, err := f.p.Catalogue()
 	if err != nil {
 		t.Fatal(err)
 	}
 	var actions []string
-	for i := len(catalogue); i < MaxDecisionActions+2; i++ {
+	for i := 0; i < 2*MaxDecisionActions; i++ {
 		actions = append(actions, fmt.Sprintf("example/a%03d", i))
 	}
-	if err := f.p.RegisterActions(actions); !errors.Is(err, ErrCatalogueFull) {
-		t.Fatalf("overfull registration: %v", err)
+	if err := f.p.RegisterActions(actions); err != nil {
+		t.Fatalf("registration past the page bound: %v", err)
 	}
-	if catalogue, err = f.p.Catalogue(); err != nil || len(catalogue) != MaxDecisionActions {
-		t.Fatalf("catalogue after a full registration holds %d: %v", len(catalogue), err)
+	if after, err := f.p.Catalogue(); err != nil || len(after) != len(catalogue)+len(actions) {
+		t.Fatalf("catalogue after the registration holds %d: %v", len(after), err)
 	}
 }
 
@@ -105,19 +104,19 @@ func TestInstallationActionNamesReserveTheirSlotsBeforeRegistration(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	actions := make([]string, MaxDecisionActions-len(catalogue))
+	actions := make([]string, 100)
 	for i := range actions {
 		actions[i] = fmt.Sprintf("example/app%02d", i)
 	}
-	if err := f.p.RegisterActions(actions); !errors.Is(err, ErrCatalogueFull) {
-		t.Fatalf("app registration used the reserved slot: %v", err)
+	if err := f.p.RegisterActions(actions); err != nil {
+		t.Fatalf("app registration: %v", err)
 	}
 	if err := f.p.RegisterAction(installation); err != nil {
-		t.Fatalf("register in the reserved slot: %v", err)
+		t.Fatalf("register the reserved installation action: %v", err)
 	}
-	catalogue, err = f.p.Catalogue()
-	if err != nil || len(catalogue) != MaxDecisionActions || !slices.Contains(catalogue, installation) ||
-		slices.Contains(catalogue, actions[len(actions)-1]) {
-		t.Fatalf("registered catalogue: %v, %v", catalogue, err)
+	after, err := f.p.Catalogue()
+	if err != nil || len(after) != len(catalogue)+len(actions)+1 || !slices.Contains(after, installation) ||
+		!slices.Contains(after, actions[len(actions)-1]) {
+		t.Fatalf("registered catalogue: %v, %v", after, err)
 	}
 }

@@ -316,12 +316,12 @@ Held by: `go/image_pins_windows_test.go` (tag `oa_identitytest`),
 
 **[RIGHTS-R1] A registered action is a bounded, closed name.** The
 registered actions are the decision service's configured seed plus every
-action `RegisterAction` has added. The operator@1 catalogue holds up to 64
-exact action strings of 128 bytes. New app actions use the space left after
-the current installation actions. The operator@1 page includes the seed and
-registered installation actions first, then fills remaining places in action
-name order. Its rules cover the advertised actions. A rule for an action
-outside that page stays in force. A registered action name MUST match
+action `RegisterAction` has added. The catalogue is bounded by the policy
+file's 4 MiB (RIGHTS-R5), and no count of actions bounds it. A registration
+that would take the file past that bound MUST answer `exhausted`, and its log
+line names the full store. The seed and the installation actions are always
+held, whatever the number of app actions. Each operator@1 policy page names
+its own actions (RIGHTS-O3). A registered action name MUST match
 `<owner>/<name>`: owner is 1..64
 bytes and name 1..63 bytes of lowercase ASCII letters, digits, `.`, `_` and
 `-`, each beginning with a letter or digit. No prefix, wildcard, regex or
@@ -358,9 +358,8 @@ decision-policy format `rights-decisions@7`, with canonical @2 to @6 still
 readable; a version 1 file MUST be refused. Default switch state
 (RIGHTS-R22) MUST appear only in @7. The seed may hold any bounded
 exact strings. The loader MUST refuse a file whose rules name an action
-outside the seed and its registered actions. The retained set accommodates a
-previous 64-action catalogue beside up to 64 current installation actions.
-A larger seed or a new installation action preserves prior rules, including
+outside the seed and its registered actions. The retained set is bounded by
+`MaxDecisionBytes`. A larger seed or a new installation action preserves prior rules, including
 explicit Blocks.
 
 **[RIGHTS-R6] Registering an already-registered action writes nothing.**
@@ -621,13 +620,15 @@ proof.** Policy subjects an operator supplies are administrative targets.
 They carry no proof and cannot authorize the operator or bypass receiving
 resource checks.
 
-**[RIGHTS-O3] ListPolicy pages are bounded.** `ListPolicy` MUST return the
-current registered actions and 1..64 requested exact rules per page. Rules
-are every retained rule, including an expired rule the next write removes.
-The reply MUST be at most 256 KiB, with conservative record, registered-action,
-indentation and envelope accounting. The registered actions MUST be at most
-64 entries of 128 bytes each. The existing 4 MiB / 4096-rule persisted
-limits remain.
+**[RIGHTS-O3] ListPolicy pages are bounded.** `ListPolicy` MUST return
+1..64 requested exact rules per page and that page's catalogue. Rules are
+every retained rule, including an expired rule the next write removes; pages
+together carry every rule. A page's catalogue names at most 64 actions of 128
+bytes, sorted: every action its rules name, then the seed and installation
+actions, then other registered actions by name, as places remain. The reply
+MUST be at most 256 KiB, with conservative record, registered-action,
+indentation and envelope accounting. `ListActionDescriptions` reads the whole
+catalogue. The existing 4 MiB / 4096-rule persisted limits remain.
 
 **[RIGHTS-O4] A cursor is scoped and does not survive a change.** A cursor
 (up to 256 UTF-8 bytes) MUST bind the caller's account and program, the
@@ -871,8 +872,8 @@ Description, publisher and timestamp MUST occur together. A page MUST have
 1..64 requested entries, a reply within 256 KiB, and a cursor of at most 256
 UTF-8 bytes. Continuations MUST bind the caller, service lifetime and policy
 revision; mutation, restart or caller mismatch returns `gap`. Descriptions
-MUST be sorted uniquely by registered action and fit the existing 64-action,
-4 MiB state bounds. Earlier authorization@1 and operator@1 providers return
+MUST be sorted uniquely by registered action and fit the 4 MiB state
+bound. Earlier authorization@1 and operator@1 providers return
 `unknown_method` for these additive methods. Consumers MAY retain their old
 name-only presentation for that explicit compatibility outcome. Consumers
 joining descriptions to editable rules MUST require the same revision;
@@ -1049,7 +1050,10 @@ with `DecisionPolicy.OnChange` or `OnChangeChecked` and decides again on it.
 A successful revoke ends what it admitted before its reply. An ordinary
 edit reports its save after releasing the state lock and before returning.
 A check that saves a publisher move or binding (RIGHTS-A8) wakes the
-policy's separate reporter. An expiry reports to the same callbacks without
+policy's separate reporter, and so does a check that moves an image pin.
+A check runs no callback itself: the callbacks for its own saves run on
+the reporter, and the next check reads the saved state whether or not
+they have run. An expiry reports to the same callbacks without
 saving, and owners need no clock of their own. The policy arms one timer for
 the earliest rule expiry; a late timer reports every overdue rule in one pass,
 and `DecisionPolicy.ExpireDue` runs that pass at once, which a host calls on
@@ -1228,6 +1232,32 @@ neither changes anything, and a late answer does nothing. A repeated identical
 request from the same program joins the pending one. A runtime restart
 withdraws the pending question with the memory that held the change.
 
+**One command, one question.** `RequestSetRules` carries 1..64 permits in `rules`,
+with one `ttl_ms` and `why` for all. Every member names the same account and
+program and its own action and resource. A member whose action the set membership table
+in `grants` does not let join a set (anything that acts for the person,
+reaches another app or computer, changes OpenAbstractions for every app, or
+reads or manages saved keys; and every action outside the served
+definitions) makes the request `invalid`, and so does a member the service
+cannot word. The service
+leaves out each member that a rule without expiry or a default already
+permits; with none left the reply is `applied` with no question. The question
+names the requester and the app and says in the catalogue's person words what
+the remaining members allow, in one line of at most 200 characters. Allow
+writes every remaining member in one rights edit at one revision, with one
+setter, time, reason and expiry, replacing an opposite rule on its target, or
+writes none. Not now, a closed popup, expiry and a restart write none and
+start no pause; the next request asks again. Each written member is an
+ordinary rule that the person turns off by itself. The Activity line names
+the set, and its Undo removes the members the request wrote that still stand
+as written and restores what each target held before. The command line waits
+until its request settles or its own `--wait` ends.
+`ObserveChangeRequest` follows a set request and reads it with no change.
+`ListChangeRequests` leaves set requests out, and `ListSetRulesRequests` lists
+them with their permits. A service before 0.9.1 answers `RequestSetRules` with
+`unknown_method`; the caller reports that OpenAbstractions needs an update and
+makes no direct edit and no per-permit requests.
+
 The exemption reads the caller's own connection-bound token: on
 Windows High integrity or above with `TokenElevationTypeFull`, on macOS and
 Linux effective uid 0 (identity ID-H3, the predicate of RIGHTS-R27), and only
@@ -1252,7 +1282,9 @@ answers `RequestChange` with `unknown_method`, and a caller MUST NOT fall back
 to a direct edit.
 Tests: `TestCommandLineGrantWaitsForThePerson`,
 `TestElevatedCommandLineIsExemptUntilTheSwitchIsOff`,
-`TestUnansweredChangeRequestExpires` (serve).
+`TestUnansweredChangeRequestExpires`, `TestCommandLineBundleAsksOneQuestion`,
+`TestBundleRerunAfterAllowAsksNothing`, `TestBundleNotNowWritesNone` (serve),
+`TestBundleUndoKeepsLaterEdits` (Panel).
 
 A provider declaration or inference host add from any program other than the
 Panel window is the same kind of request (architect ruling (3) of
@@ -1350,7 +1382,7 @@ version holds it.
 
 | what | bound | rule |
 | --- | --- | --- |
-| registered actions | at most 64 entries of 128 bytes each | RIGHTS-R1, RIGHTS-O3 |
+| registered actions | bounded by the 4 MiB policy file; at most 64 names of 128 bytes per operator@1 page | RIGHTS-R1, RIGHTS-O3 |
 | registered action owner | 1..64 bytes | RIGHTS-R1 |
 | registered action name | 1..63 bytes | RIGHTS-R1 |
 | account | 1..128 bytes | RIGHTS-R10 |

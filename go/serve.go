@@ -19,7 +19,7 @@ forwards is allowed.
 
   --endpoint EP   where applications connect (default: the installed
                   runtime's pipe for this service)
-  --state DIR     directory holding policy.json and admin.secret (default:
+  --state DIR     directory holding policy.json (default:
                   this account's state directory)
   --asks EP       where the asks service listens; a registration this
                   service cannot decide is put there as a question (default:
@@ -59,7 +59,7 @@ func ServeWithWake(args []string, asker func(endpoint string) Asker, defaultAsks
 	var usageErr error
 	fs.Usage = func() { _, usageErr = fmt.Fprint(fs.Output(), rightsUsage) }
 	endpoint := fs.String("endpoint", DefaultEndpoint(), "where applications connect")
-	state := fs.String("state", DefaultStateDir(), "policy.json and admin.secret live here")
+	state := fs.String("state", DefaultStateDir(), "policy.json lives here")
 	asksAt := fs.String("asks", defaultAsks, "where the asks service listens; registrations are questions put there")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

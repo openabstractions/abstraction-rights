@@ -143,13 +143,21 @@
 <li>Argument 1: <code>PolicyChange</code> <code>change</code> (required, including zero/false/empty)</li>
 <li>Argument 2: <code>i64</code> <code>wait_ms</code> (required; range 0..30000; refusal <code>bad_value</code>, including zero/false/empty)</li>
 </ul>
-<p>Wait up to wait_ms for one request this operator program made to settle and report its state (RIGHTS-O17). A request of another program, or one the service no longer holds, is unknown.</p>
+<p>Wait up to wait_ms for one request this operator program made to settle and report its state (RIGHTS-O17). A request of another program, or one the service no longer holds, is unknown. A set request reads with change absent; ListSetRulesRequests shows its permits.</p>
 <h3><code>ObserveChangeRequest</code></h3><p><code>request-response</code> <code>ChangeRequestState</code> · readonly</p><ul>
 <li>Argument 1: <code>string</code> <code>id</code> (required; length 1..128 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
 <li>Argument 2: <code>i64</code> <code>wait_ms</code> (required; range 0..30000; refusal <code>bad_value</code>, including zero/false/empty)</li>
 </ul>
-<p>List the change requests this operator program made that the service still holds (RIGHTS-O17).</p>
+<p>List the change requests this operator program made that the service still holds (RIGHTS-O17). Set requests are listed by ListSetRulesRequests.</p>
 <h3><code>ListChangeRequests</code></h3><p><code>request-response</code> <code>ChangeRequestPage</code> · readonly</p><ul>
+</ul>
+<p>Request several permits for one app as one change (RIGHTS-O17): one request, one question in the person-only popup, and one edit on Allow. The call waits up to wait_ms for the answer and then returns pending with the request id; ObserveChangeRequest follows it. An identical pending request is joined. An elevated caller is exempt as for RequestChange. An earlier operator@1 service returns unknown_method; a caller must not fall back to a direct edit or to one request per permit.</p>
+<h3><code>RequestSetRules</code></h3><p><code>request-response</code> <code>SetRulesRequest</code> · idempotent</p><ul>
+<li>Argument 1: <code>SetRulesChange</code> <code>change</code> (required, including zero/false/empty)</li>
+<li>Argument 2: <code>i64</code> <code>wait_ms</code> (required; range 0..30000; refusal <code>bad_value</code>, including zero/false/empty)</li>
+</ul>
+<p>List the set requests this operator program made that the service still holds (RIGHTS-O17).</p>
+<h3><code>ListSetRulesRequests</code></h3><p><code>request-response</code> <code>SetRulesRequestPage</code> · readonly</p><ul>
 </ul>
 <p>Atomically compare the expected durable revision and turn one configured account-wide default on or off, recording the operator subject and service time. An unconfigured name is invalid. Authorization and revision are rechecked after lock waiting. The next fresh decision observes the switch. No rule is written or removed. An earlier operator@1 service returns unknown_method.</p>
 <h3><code>SetDefault</code></h3><p><code>request-response</code> <code>DefaultEdit</code> · idempotent</p><ul>
@@ -263,9 +271,9 @@
 <thead><tr><th>kind</th><th>types</th></tr></thead>
 <tbody>
 <tr><td>built in</td><td><code>ActionEditOutcome</code> <code>BatchCheckOutcome</code> <code>ChangeKind</code> <code>ChangeRequestOutcome</code> <code>DecisionOutcome</code> <code>DecisionSource</code> <code>PermissionFirstUse</code> <code>PolicyEditOutcome</code> <code>PolicyObservationMechanism</code> <code>PolicyObservationOutcome</code> <code>PolicyPageOutcome</code> <code>RefusalAsk</code> <code>RefusalDecision</code> <code>RefusalSource</code> <code>ResourceSelectorKind</code> <code>RuleReadOutcome</code> <code>binary</code> <code>bool</code> <code>i64</code> <code>string</code></td></tr>
-<tr><td>declared below</td><td><code>AccountDefault</code> <code>ActionDescription</code> <code>AppMetadata</code> <code>BundleExpansion</code> <code>BundleOrigin</code> <code>CatalogEntry</code> <code>ConcreteResource</code> <code>Decision</code> <code>DescribedAction</code> <code>PermissionDefinition</code> <code>PermissionKey</code> <code>PermissionSelection</code> <code>PolicyChange</code> <code>PolicyRule</code> <code>ResourceSelector</code> <code>RuleRecord</code> <code>SelectorRule</code> <code>SelectorRuleRecord</code> <code>Subject</code></td></tr>
+<tr><td>declared below</td><td><code>AccountDefault</code> <code>ActionDescription</code> <code>AppMetadata</code> <code>BundleExpansion</code> <code>BundleOrigin</code> <code>CatalogEntry</code> <code>ChangeRequestState</code> <code>ConcreteResource</code> <code>Decision</code> <code>DescribedAction</code> <code>PermissionDefinition</code> <code>PermissionKey</code> <code>PermissionSelection</code> <code>PolicyChange</code> <code>PolicyRule</code> <code>ResourceSelector</code> <code>RuleRecord</code> <code>SelectorRule</code> <code>SelectorRuleRecord</code> <code>SetRulesChange</code> <code>Subject</code></td></tr>
 <tr><td>container <span class="tag">[DEF-T3]</span></td><td><code>list&lt;DecisionOutcome&gt;</code> <code>list&lt;ResourceSelectorKind&gt;</code> <code>list&lt;string&gt;</code></td></tr>
-<tr><td>repeated record <span class="tag">[DEF-A9]</span></td><td><code>list&lt;AccountDefault&gt;</code> <code>list&lt;AppMetadata&gt;</code> <code>list&lt;ChangeRequestState&gt;</code> <code>list&lt;CompiledDefault&gt;</code> <code>list&lt;ConcreteResource&gt;</code> <code>list&lt;DescribedAction&gt;</code> <code>list&lt;HoldMetadata&gt;</code> <code>list&lt;PermissionBundleDefinition&gt;</code> <code>list&lt;PermissionKey&gt;</code> <code>list&lt;PermissionSelection&gt;</code> <code>list&lt;PolicyRule&gt;</code> <code>list&lt;SelectorPermissionDefinition&gt;</code> <code>list&lt;SelectorRule&gt;</code> <code>list&lt;SelectorRuleKey&gt;</code> <code>list&lt;SelectorRuleRecord&gt;</code></td></tr>
+<tr><td>repeated record <span class="tag">[DEF-A9]</span></td><td><code>list&lt;AccountDefault&gt;</code> <code>list&lt;AppMetadata&gt;</code> <code>list&lt;ChangeRequestState&gt;</code> <code>list&lt;CompiledDefault&gt;</code> <code>list&lt;ConcreteResource&gt;</code> <code>list&lt;DescribedAction&gt;</code> <code>list&lt;HoldMetadata&gt;</code> <code>list&lt;PermissionBundleDefinition&gt;</code> <code>list&lt;PermissionKey&gt;</code> <code>list&lt;PermissionSelection&gt;</code> <code>list&lt;PolicyRule&gt;</code> <code>list&lt;SelectorPermissionDefinition&gt;</code> <code>list&lt;SelectorRule&gt;</code> <code>list&lt;SelectorRuleKey&gt;</code> <code>list&lt;SelectorRuleRecord&gt;</code> <code>list&lt;SetRulesRequest&gt;</code></td></tr>
 </tbody></table></div>
 <h2 id="structs">Structs <span class="tag">[DEF-T1]</span></h2>
 <p class="meta">A field is required, or says when it is omitted <span class="tag">[DEF-A4]</span>. Each struct says on its own what it does with a field name it has never heard of <span class="tag">[DEF-A7]</span>. A wire name never moves; where a language must spell it differently the field says so <span class="tag">[DEF-A2]</span>.</p>
@@ -588,6 +596,32 @@
 <tbody>
 <tr><td>1</td><td><code>outcome</code></td><td><code>PolicyPageOutcome</code></td><td>required</td><td>—</td></tr>
 <tr><td>2</td><td><code>requests</code></td><td><code>list&lt;ChangeRequestState&gt;</code></td><td>required; length ..64 entries; refusal <code>bad_value</code></td><td>—</td></tr>
+</tbody></table></div>
+<h3 id="struct-SetRulesChange"><code>SetRulesChange</code></h3>
+<p class="meta">unknown fields <code>refuse</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>field</th><th>type</th><th>presence</th><th>named elsewhere</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>expected_revision</code></td><td><code>string</code></td><td>required; length ..128 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>2</td><td><code>rules</code></td><td><code>list&lt;PolicyRule&gt;</code></td><td>required; length 1..64 entries; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>3</td><td><code>ttl_ms</code></td><td><code>i64</code></td><td>optional · omitted when zero; range 0..31536000000; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>4</td><td><code>why</code></td><td><code>string</code></td><td>optional · omitted when zero; length ..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code></td><td>—</td></tr>
+</tbody></table></div>
+<h3 id="struct-SetRulesRequest"><code>SetRulesRequest</code></h3>
+<p class="meta">unknown fields <code>refuse</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>field</th><th>type</th><th>presence</th><th>named elsewhere</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>state</code></td><td><code>ChangeRequestState</code></td><td>required</td><td>—</td></tr>
+<tr><td>2</td><td><code>change</code></td><td><code>SetRulesChange</code></td><td>optional · omitted when absent</td><td>—</td></tr>
+</tbody></table></div>
+<h3 id="struct-SetRulesRequestPage"><code>SetRulesRequestPage</code></h3>
+<p class="meta">unknown fields <code>refuse</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>field</th><th>type</th><th>presence</th><th>named elsewhere</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>outcome</code></td><td><code>PolicyPageOutcome</code></td><td>required</td><td>—</td></tr>
+<tr><td>2</td><td><code>requests</code></td><td><code>list&lt;SetRulesRequest&gt;</code></td><td>required; length ..64 entries; refusal <code>bad_value</code></td><td>—</td></tr>
 </tbody></table></div>
 <h3 id="struct-PermissionKey"><code>PermissionKey</code></h3>
 <p class="meta">unknown fields <code>refuse</code></p>

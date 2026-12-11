@@ -80,11 +80,60 @@ func (c *Operator) ListChangeRequestsContext(ctx context.Context) (wire.ChangeRe
 	return page, nil
 }
 
-// validChangeState checks that a held request carries its id and change
-// together, and that every state only a held request has carries them.
+// RequestSetRulesContext requests several permits for one app as one change
+// and waits up to waitMS (0..30000) for the person's answer. An earlier
+// service answers unknown_method; the caller reports that OpenAbstractions
+// needs an update and sends nothing else.
+func (c *Operator) RequestSetRulesContext(ctx context.Context, change wire.SetRulesChange, waitMS int64) (wire.SetRulesRequest, error) {
+	if err := ctx.Err(); err != nil {
+		return wire.SetRulesRequest{}, err
+	}
+	if waitMS < 0 || waitMS > 30000 || len(change.Rules) == 0 || len(change.Rules) > 64 || (change.ExpectedRevision != "" && !boundedOperatorString(change.ExpectedRevision, 128)) {
+		return wire.SetRulesRequest{}, errors.New("rights: invalid set request")
+	}
+	result, err := c.changeRequestClient(ctx, waitMS).RequestSetRules(change, waitMS)
+	if err != nil {
+		return wire.SetRulesRequest{}, err
+	}
+	return result, validSetRequest(result)
+}
+
+// ListSetRulesRequestsContext lists the set requests this program made that
+// the service still holds.
+func (c *Operator) ListSetRulesRequestsContext(ctx context.Context) (wire.SetRulesRequestPage, error) {
+	if err := ctx.Err(); err != nil {
+		return wire.SetRulesRequestPage{}, err
+	}
+	page, err := wire.NewAuthorizationOperatorClient(c.transport.WithContext(ctx)).ListSetRulesRequests()
+	if err != nil {
+		return wire.SetRulesRequestPage{}, err
+	}
+	if page.Outcome != wire.PolicyPageOutcomePage && len(page.Requests) != 0 || len(page.Requests) > 64 {
+		return wire.SetRulesRequestPage{}, errors.New("rights: malformed set request page")
+	}
+	for _, request := range page.Requests {
+		if err := validSetRequest(request); err != nil {
+			return wire.SetRulesRequestPage{}, err
+		}
+	}
+	return page, nil
+}
+
+// validSetRequest checks that a held set request carries its set beside a
+// state with no change.
+func validSetRequest(s wire.SetRulesRequest) error {
+	if s.State.Change != nil || (s.State.ID != "") != (s.Change != nil) {
+		return errors.New("rights: malformed set request")
+	}
+	return validChangeState(s.State)
+}
+
+// validChangeState checks that a change comes only with a held request's id,
+// and that every state only a held request has carries the id. A set request
+// reads with no change.
 func validChangeState(s wire.ChangeRequestState) error {
 	held := s.ID != ""
-	if held && !boundedOperatorString(s.ID, 128) || held != (s.Change != nil) {
+	if held && !boundedOperatorString(s.ID, 128) || !held && s.Change != nil {
 		return errors.New("rights: malformed change request")
 	}
 	switch s.Outcome {

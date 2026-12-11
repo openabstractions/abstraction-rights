@@ -39,8 +39,13 @@ type OperatorChanges interface {
 	Request(ctx context.Context, peer *identity.Peer, by wire.Subject, change wire.PolicyChange, wait time.Duration) ChangeResult
 	// Observe waits up to wait for one request by's program made to settle.
 	Observe(ctx context.Context, by wire.Subject, id string, wait time.Duration) wire.ChangeRequestState
-	// List reports the requests by's program made that the service holds.
+	// List reports the requests by's program made that the service holds,
+	// leaving set requests out.
 	List(ctx context.Context, by wire.Subject) wire.ChangeRequestPage
+	// RequestSet is Request for a set of permits (RequestSetRules).
+	RequestSet(ctx context.Context, peer *identity.Peer, by wire.Subject, change wire.SetRulesChange, wait time.Duration) wire.SetRulesRequest
+	// ListSets reports the set requests by's program made that the service holds.
+	ListSets(ctx context.Context, by wire.Subject) wire.SetRulesRequestPage
 }
 
 // ChangeResult is a change request's state and, for an applied or
@@ -204,6 +209,50 @@ func (r *operatorReceiver) ListChangeRequests() (wire.ChangeRequestPage, error) 
 		return refusal(wire.PolicyPageOutcomeUnavailable), nil
 	}
 	page := r.host.changes.List(r.ctx, by)
+	if _, err := r.authorize(); err != nil {
+		return refusal(operatorPageError(err)), nil
+	}
+	return page, nil
+}
+
+func (r *operatorReceiver) RequestSetRules(change wire.SetRulesChange, waitMS int64) (wire.SetRulesRequest, error) {
+	refusal := func(outcome wire.ChangeRequestOutcome) wire.SetRulesRequest {
+		return wire.SetRulesRequest{State: changeRefusal(outcome)}
+	}
+	wait, ok := changeWait(waitMS)
+	if !ok {
+		return refusal(wire.ChangeRequestOutcomeInvalid), nil
+	}
+	by, err := r.authorize()
+	if err != nil {
+		return refusal(changeOutcome(err)), nil
+	}
+	if r.host.changes == nil {
+		return refusal(wire.ChangeRequestOutcomeUnavailable), nil
+	}
+	_, peer, err := r.caller()
+	if err != nil {
+		return refusal(wire.ChangeRequestOutcomeForbidden), nil
+	}
+	ctx := r.ctx
+	if wait > 0 && r.observationContext != nil {
+		ctx = r.observationContext()
+	}
+	return r.host.changes.RequestSet(ctx, peer, by, change, wait), nil
+}
+
+func (r *operatorReceiver) ListSetRulesRequests() (wire.SetRulesRequestPage, error) {
+	refusal := func(outcome wire.PolicyPageOutcome) wire.SetRulesRequestPage {
+		return wire.SetRulesRequestPage{Outcome: outcome, Requests: []wire.SetRulesRequest{}}
+	}
+	by, err := r.authorize()
+	if err != nil {
+		return refusal(operatorPageError(err)), nil
+	}
+	if r.host.changes == nil {
+		return refusal(wire.PolicyPageOutcomeUnavailable), nil
+	}
+	page := r.host.changes.ListSets(r.ctx, by)
 	if _, err := r.authorize(); err != nil {
 		return refusal(operatorPageError(err)), nil
 	}

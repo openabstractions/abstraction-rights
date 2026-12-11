@@ -38,17 +38,49 @@ func (p *DecisionPolicy) revision(f decisionFile) string {
 func publicRule(r decisionRule) wire.PolicyRule {
 	return wire.PolicyRule{Subject: r.Subject, Action: r.Action, Resource: r.Resource, Permit: r.Permit}
 }
+
+// OperatorSnapshot projects the policy for an operator. Rules being revoked
+// (Revoking) are left out.
 func (p *DecisionPolicy) OperatorSnapshot() (PolicySnapshot, error) {
 	return p.operatorSnapshot(false)
 }
 
-// OperatorPageSnapshot projects the full policy for the operator@1 page.
-// The durable revision still covers rules outside this bounded view.
-func (p *DecisionPolicy) OperatorPageSnapshot() (PolicySnapshot, error) {
+// RevokingSnapshot lists the rules OperatorSnapshot lists plus the rules
+// Revoking hides, so the host can retry revoking them. It leaves with
+// Revoking in 0.10.0.
+func (p *DecisionPolicy) RevokingSnapshot() (PolicySnapshot, error) {
 	return p.operatorSnapshot(true)
 }
 
-func (p *DecisionPolicy) operatorSnapshot(bounded bool) (PolicySnapshot, error) {
+// OperatorPageCatalogue names the actions of one operator@1 policy page, at
+// most MaxDecisionActions, sorted: every action the page's rules name, then the
+// seed and installation actions, then other actions of catalogue by name.
+func (p *DecisionPolicy) OperatorPageCatalogue(catalogue []string, rules []wire.PolicyRule) []string {
+	result := make([]string, 0, MaxDecisionActions)
+	add := func(action string) {
+		if len(result) < MaxDecisionActions && !slices.Contains(result, action) {
+			result = append(result, action)
+		}
+	}
+	for _, rule := range rules {
+		add(rule.Action)
+	}
+	for _, action := range p.seed {
+		add(action)
+	}
+	for _, action := range p.installationActions {
+		if slices.Contains(catalogue, action) {
+			add(action)
+		}
+	}
+	for _, action := range catalogue {
+		add(action)
+	}
+	slices.Sort(result)
+	return result
+}
+
+func (p *DecisionPolicy) operatorSnapshot(withRevoking bool) (PolicySnapshot, error) {
 	finish := p.lifetime.beginRead()
 	if finish == nil {
 		return PolicySnapshot{}, errDecisionPolicyClosing
@@ -59,34 +91,13 @@ func (p *DecisionPolicy) operatorSnapshot(bounded bool) (PolicySnapshot, error) 
 		return PolicySnapshot{}, err
 	}
 	result := PolicySnapshot{Revision: revision, Catalog: p.catalogue(f), Rules: []wire.PolicyRule{}}
-	if bounded && len(result.Catalog) > MaxDecisionActions {
-		result.Catalog = p.boundedOperatorCatalogue(result.Catalog)
-	}
 	for _, r := range f.Rules {
-		if !bounded || slices.Contains(result.Catalog, r.Action) {
-			result.Rules = append(result.Rules, publicRule(r))
+		if !withRevoking && p.revoking(r) {
+			continue
 		}
+		result.Rules = append(result.Rules, publicRule(r))
 	}
 	return result, nil
-}
-
-func (p *DecisionPolicy) boundedOperatorCatalogue(catalogue []string) []string {
-	result := slices.Clone(p.seed)
-	for _, action := range p.installationActions {
-		if slices.Contains(catalogue, action) {
-			result = append(result, action)
-		}
-	}
-	for _, action := range catalogue {
-		if len(result) == MaxDecisionActions {
-			break
-		}
-		if !slices.Contains(result, action) {
-			result = append(result, action)
-		}
-	}
-	slices.Sort(result)
-	return result
 }
 
 // PolicyObservationState is an invalidation snapshot, with no permission lease.
@@ -540,11 +551,12 @@ func (p *DecisionPolicy) EditAction(expected, action string, register bool, by w
 				result = wire.ActionEdit{Outcome: wire.ActionEditOutcomeInvalid}
 				return nil, noWrite
 			}
-			if p.actionCatalogueFull(catalogue) {
+			entry := registeredAction{Action: action, By: by, At: at}
+			if !fitsStore(f, actionCost(entry)) {
 				result = wire.ActionEdit{Outcome: wire.ActionEditOutcomeExhausted}
 				return nil, noWrite
 			}
-			addAction(&f, registeredAction{Action: action, By: by, At: at})
+			addAction(&f, entry)
 		} else {
 			index := slices.IndexFunc(f.Actions, func(a registeredAction) bool { return a.Action == action })
 			if index < 0 {
@@ -573,6 +585,9 @@ func (p *DecisionPolicy) EditAction(expected, action string, register bool, by w
 	})
 	if errors.Is(err, noWrite) {
 		return result, nil
+	}
+	if errors.Is(err, errStateBound) {
+		return wire.ActionEdit{Outcome: wire.ActionEditOutcomeExhausted}, nil
 	}
 	if err != nil {
 		return wire.ActionEdit{Outcome: wire.ActionEditOutcomeUnavailable}, err

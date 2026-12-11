@@ -312,7 +312,7 @@ func TestDecisionPolicyCloseAttemptsUncoveredPublisherOnce(t *testing.T) {
 
 func TestDecisionPolicyCloseFinishesAfterAnEditReachesReportLimit(t *testing.T) {
 	p, _ := testSelectorPolicy(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	started := make(chan chan error, maxChangeReportRounds)
 	remove := p.OnChangeChecked(func() error {

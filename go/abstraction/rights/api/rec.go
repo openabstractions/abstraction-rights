@@ -2540,16 +2540,18 @@ type PolicyRule struct {
 }
 
 // Latest-policy enumeration: 1..64 requested rules and at most 256 KiB encoded
-// reply, including catalogue, cursor and indentation. Catalogue is the
-// configured seed plus registered actions, sorted, bounded to 64 actions of 128
-// bytes. Rules are every retained rule, including expired rules the next write
-// removes; ReadRule reports expiry and provenance. Page carries the exact
-// durable content revision. A noncomplete page has a nonempty next cursor.
-// Refusals have empty revision/catalog/rules/next and complete=false. Cursors
-// are at most 256 UTF-8 bytes, bind receiving account/program and host
-// epoch/revision, and return gap after change/restart/scope mismatch. Restart
-// from empty cursor. No immutable multipage snapshot or historical change
-// replay is promised.
+// reply, including catalogue, cursor and indentation. Catalog names the actions
+// of this page: every action its rules name, then the seed and installation
+// actions, then other registered actions by name, sorted, at most 64 names of
+// 128 bytes. Pages together carry every rule. Read the whole catalogue with
+// ListActionDescriptions. Rules are every retained rule, including expired
+// rules the next write removes; ReadRule reports expiry and provenance. Page
+// carries the exact durable content revision. A noncomplete page has a nonempty
+// next cursor. Refusals have empty revision/catalog/rules/next and
+// complete=false. Cursors are at most 256 UTF-8 bytes, bind receiving
+// account/program and host epoch/revision, and return gap after
+// change/restart/scope mismatch. Restart from empty cursor. No immutable
+// multipage snapshot or historical change replay is promised.
 type PolicyPage struct {
 	Outcome  PolicyPageOutcome
 	Revision string
@@ -2845,6 +2847,35 @@ type ChangeRequestState struct {
 type ChangeRequestPage struct {
 	Outcome  PolicyPageOutcome
 	Requests []ChangeRequestState
+}
+
+// Several permits for one app that the person allows with one answer
+// (RIGHTS-O17). rules holds 1..64 permits for one subject, each with its own
+// action and resource; ttl_ms and why apply to all of them with SetRuleFor's
+// bounds. An empty expected_revision applies at the revision current when the
+// change is applied; a nonempty one conflicts when the policy changed. Allow
+// writes all of them in one edit or none.
+type SetRulesChange struct {
+	ExpectedRevision string
+	Rules            []PolicyRule
+	TTLMs            int64
+	Why              string
+}
+
+// One set request as the service holds it. state is the request's outcome, id,
+// revision, expiry and exemption, with state.change absent; change is the set
+// the person was asked about. unknown, invalid, forbidden and unavailable carry
+// no change.
+type SetRulesRequest struct {
+	State  ChangeRequestState
+	Change *SetRulesChange
+}
+
+// The set requests this operator program made that the service still holds,
+// newest first, at most 64. Refusals carry none.
+type SetRulesRequestPage struct {
+	Outcome  PolicyPageOutcome
+	Requests []SetRulesRequest
 }
 
 type PermissionKey struct {
@@ -3247,6 +3278,14 @@ type oaAuthorizationOperatorObserveChangeRequestArguments struct {
 type oaAuthorizationOperatorListChangeRequestsArguments struct {
 }
 
+type oaAuthorizationOperatorRequestSetRulesArguments struct {
+	Change SetRulesChange
+	WaitMs int64
+}
+
+type oaAuthorizationOperatorListSetRulesRequestsArguments struct {
+}
+
 type oaAuthorizationOperatorSetDefaultArguments struct {
 	ExpectedRevision string
 	Name             string
@@ -3440,6 +3479,14 @@ type oaAuthorizationOperatorObserveChangeRequestResult struct {
 
 type oaAuthorizationOperatorListChangeRequestsResult struct {
 	Value ChangeRequestPage
+}
+
+type oaAuthorizationOperatorRequestSetRulesResult struct {
+	Value SetRulesRequest
+}
+
+type oaAuthorizationOperatorListSetRulesRequestsResult struct {
+	Value SetRulesRequestPage
 }
 
 type oaAuthorizationOperatorSetDefaultResult struct {
@@ -4875,6 +4922,106 @@ func encChangeRequestPage(out []byte, v *ChangeRequestPage, depth int) []byte {
 	out = esc(out, "requests")
 	out = append(out, ':', ' ')
 	out = encList(out, v.Requests, depth+1, encChangeRequestState)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encSetRulesChange(out []byte, v *SetRulesChange, depth int) []byte {
+	if n := len(v.ExpectedRevision); n > 128 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.ExpectedRevision {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.Rules); n < 1 || n > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if v.TTLMs < 0 || v.TTLMs > 31536000000 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.Why); n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Why {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "expected_revision")
+	out = append(out, ':', ' ')
+	out = esc(out, v.ExpectedRevision)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "rules")
+	out = append(out, ':', ' ')
+	out = encList(out, v.Rules, depth+1, encPolicyRule)
+	if v.TTLMs != 0 {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "ttl_ms")
+		out = append(out, ':', ' ')
+		out = num(out, v.TTLMs)
+	}
+	if v.Why != "" {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "why")
+		out = append(out, ':', ' ')
+		out = esc(out, v.Why)
+	}
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encSetRulesRequest(out []byte, v *SetRulesRequest, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "state")
+	out = append(out, ':', ' ')
+	out = encChangeRequestState(out, &v.State, depth+1)
+	if v.Change != nil {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "change")
+		out = append(out, ':', ' ')
+		out = encSetRulesChange(out, v.Change, depth+1)
+	}
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encSetRulesRequestPage(out []byte, v *SetRulesRequestPage, depth int) []byte {
+	if n := len(v.Requests); n > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if !(v.Outcome).Known() {
+		panic(&Refusal{Word: "bad_enum", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "outcome")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Outcome.String())
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "requests")
+	out = append(out, ':', ' ')
+	out = encList(out, v.Requests, depth+1, encSetRulesRequest)
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -6549,6 +6696,32 @@ func encOAAuthorizationOperatorListChangeRequestsArguments(out []byte, v *oaAuth
 	return append(out, '}')
 }
 
+func encOAAuthorizationOperatorRequestSetRulesArguments(out []byte, v *oaAuthorizationOperatorRequestSetRulesArguments, depth int) []byte {
+	if v.WaitMs < 0 || v.WaitMs > 30000 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "change")
+	out = append(out, ':', ' ')
+	out = encSetRulesChange(out, &v.Change, depth+1)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "wait_ms")
+	out = append(out, ':', ' ')
+	out = num(out, v.WaitMs)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAAuthorizationOperatorListSetRulesRequestsArguments(out []byte, v *oaAuthorizationOperatorListSetRulesRequestsArguments, depth int) []byte {
+	out = append(out, '{')
+	return append(out, '}')
+}
+
 func encOAAuthorizationOperatorSetDefaultArguments(out []byte, v *oaAuthorizationOperatorSetDefaultArguments, depth int) []byte {
 	out = append(out, '{')
 	out = append(out, '\n')
@@ -7232,6 +7405,30 @@ func encOAAuthorizationOperatorListChangeRequestsResult(out []byte, v *oaAuthori
 	out = esc(out, "value")
 	out = append(out, ':', ' ')
 	out = encChangeRequestPage(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAAuthorizationOperatorRequestSetRulesResult(out []byte, v *oaAuthorizationOperatorRequestSetRulesResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encSetRulesRequest(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAAuthorizationOperatorListSetRulesRequestsResult(out []byte, v *oaAuthorizationOperatorListSetRulesRequestsResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encSetRulesRequestPage(out, &v.Value, depth+1)
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -11241,6 +11438,265 @@ func (r *reader) decodeChangeRequestPage() (*ChangeRequestPage, error) {
 				}
 				seen |= 2
 				x, err := decodeList(r, (*reader).decodeChangeRequestState)
+				if err != nil {
+					return nil, err
+				}
+				v.Requests = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&3 != 3 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Requests); n > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	if !(v.Outcome).Known() {
+		return nil, r.refuse("bad_enum")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeSetRulesChange() (*SetRulesChange, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &SetRulesChange{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "expected_revision":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.ExpectedRevision = x
+			case "rules":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := decodeList(r, (*reader).decodePolicyRule)
+				if err != nil {
+					return nil, err
+				}
+				v.Rules = x
+			case "ttl_ms":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.TTLMs = x
+			case "why":
+				if seen&8 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 8
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Why = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&3 != 3 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.ExpectedRevision); n > 128 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.ExpectedRevision {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.Rules); n < 1 || n > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	if v.TTLMs < 0 || v.TTLMs > 31536000000 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.Why); n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Why {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	return v, nil
+}
+
+func (r *reader) decodeSetRulesRequest() (*SetRulesRequest, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &SetRulesRequest{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "state":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeChangeRequestState()
+				if err != nil {
+					return nil, err
+				}
+				v.State = *x
+			case "change":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.decodeSetRulesChange()
+				if err != nil {
+					return nil, err
+				}
+				v.Change = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeSetRulesRequestPage() (*SetRulesRequestPage, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &SetRulesRequestPage{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "outcome":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				word, ok := ParsePolicyPageOutcome(x)
+				if !ok {
+					return nil, r.refuse("bad_enum")
+				}
+				v.Outcome = word
+			case "requests":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := decodeList(r, (*reader).decodeSetRulesRequest)
 				if err != nil {
 					return nil, err
 				}
@@ -15769,6 +16225,114 @@ func (r *reader) decodeOAAuthorizationOperatorListChangeRequestsArguments() (*oa
 	return v, nil
 }
 
+func (r *reader) decodeOAAuthorizationOperatorRequestSetRulesArguments() (*oaAuthorizationOperatorRequestSetRulesArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaAuthorizationOperatorRequestSetRulesArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "change":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeSetRulesChange()
+				if err != nil {
+					return nil, err
+				}
+				v.Change = *x
+			case "wait_ms":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.WaitMs = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&3 != 3 {
+		return nil, r.refuse("missing_field")
+	}
+	if v.WaitMs < 0 || v.WaitMs > 30000 {
+		return nil, r.refuse("bad_value")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOAAuthorizationOperatorListSetRulesRequestsArguments() (*oaAuthorizationOperatorListSetRulesRequestsArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaAuthorizationOperatorListSetRulesRequestsArguments{}
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			_ = key
+			return nil, r.refuse("unknown_field")
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	return v, nil
+}
+
 func (r *reader) decodeOAAuthorizationOperatorSetDefaultArguments() (*oaAuthorizationOperatorSetDefaultArguments, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -18498,6 +19062,124 @@ func (r *reader) decodeOAAuthorizationOperatorListChangeRequestsResult() (*oaAut
 	return v, nil
 }
 
+func (r *reader) decodeOAAuthorizationOperatorRequestSetRulesResult() (*oaAuthorizationOperatorRequestSetRulesResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaAuthorizationOperatorRequestSetRulesResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeSetRulesRequest()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOAAuthorizationOperatorListSetRulesRequestsResult() (*oaAuthorizationOperatorListSetRulesRequestsResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaAuthorizationOperatorListSetRulesRequestsResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeSetRulesRequestPage()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
 func (r *reader) decodeOAAuthorizationOperatorSetDefaultResult() (*oaAuthorizationOperatorSetDefaultResult, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -19621,6 +20303,27 @@ func ToJSON(v any) (out []byte, err error) {
 			return nil, &Refusal{Word: "wrong_type"}
 		}
 		return encChangeRequestPage(nil, v, 0), nil
+	case SetRulesChange:
+		return encSetRulesChange(nil, &v, 0), nil
+	case *SetRulesChange:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encSetRulesChange(nil, v, 0), nil
+	case SetRulesRequest:
+		return encSetRulesRequest(nil, &v, 0), nil
+	case *SetRulesRequest:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encSetRulesRequest(nil, v, 0), nil
+	case SetRulesRequestPage:
+		return encSetRulesRequestPage(nil, &v, 0), nil
+	case *SetRulesRequestPage:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encSetRulesRequestPage(nil, v, 0), nil
 	case PermissionKey:
 		return encPermissionKey(nil, &v, 0), nil
 	case *PermissionKey:
@@ -20231,6 +20934,48 @@ func FromJSON(data []byte, v any) error {
 			return &Refusal{Word: "wrong_type"}
 		}
 		x, err := r.decodeChangeRequestPage()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
+	case *SetRulesChange:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeSetRulesChange()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
+	case *SetRulesRequest:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeSetRulesRequest()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
+	case *SetRulesRequestPage:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeSetRulesRequestPage()
 		if err != nil {
 			return err
 		}
@@ -21830,6 +22575,8 @@ type AuthorizationOperator interface {
 	RequestChange(change PolicyChange, waitMs int64) (ChangeRequestState, error)
 	ObserveChangeRequest(id string, waitMs int64) (ChangeRequestState, error)
 	ListChangeRequests() (ChangeRequestPage, error)
+	RequestSetRules(change SetRulesChange, waitMs int64) (SetRulesRequest, error)
+	ListSetRulesRequests() (SetRulesRequestPage, error)
 	SetDefault(expectedRevision, name string, on bool) (DefaultEdit, error)
 }
 type AuthorizationOperatorTransport interface {
@@ -21911,6 +22658,10 @@ func (d *AuthorizationOperatorDispatcher) RemoteMethodProfile(contract, method s
 	case "ObserveChangeRequest":
 		return "local", true
 	case "ListChangeRequests":
+		return "local", true
+	case "RequestSetRules":
+		return "local", true
+	case "ListSetRulesRequests":
 		return "local", true
 	case "SetDefault":
 		return "local", true
@@ -22736,6 +23487,90 @@ func (c *AuthorizationOperatorClient) ListChangeRequests() (result ChangeRequest
 	result = decoded.Value
 	return
 }
+func (c *AuthorizationOperatorClient) RequestSetRules(change SetRulesChange, waitMs int64) (result SetRulesRequest, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaAuthorizationOperatorRequestSetRulesArguments{Change: change, WaitMs: waitMs}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.rights/operator@1", Method: "RequestSetRules", Arguments: Raw(encOAAuthorizationOperatorRequestSetRulesArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaAuthorizationOperatorRequestSetRulesResult
+	decoded, err = r.decodeOAAuthorizationOperatorRequestSetRulesResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
+}
+func (c *AuthorizationOperatorClient) ListSetRulesRequests() (result SetRulesRequestPage, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaAuthorizationOperatorListSetRulesRequestsArguments{}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.rights/operator@1", Method: "ListSetRulesRequests", Arguments: Raw(encOAAuthorizationOperatorListSetRulesRequestsArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaAuthorizationOperatorListSetRulesRequestsResult
+	decoded, err = r.decodeOAAuthorizationOperatorListSetRulesRequestsResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
+}
 func (c *AuthorizationOperatorClient) SetDefault(expectedRevision, name string, on bool) (result DefaultEdit, err error) {
 	defer func() {
 		if p := recover(); p != nil {
@@ -22809,7 +23644,7 @@ func (d *AuthorizationOperatorDispatcher) ServiceContract() string {
 
 // DescribeServiceDefinitionHash is gen --hash over the canonical service definition.
 func (d *AuthorizationOperatorDispatcher) DescribeServiceDefinitionHash() string {
-	return "sha256:81bb5e2ff22a2cae424ae339d0045f4ca2340e151a759d197f03124e9540d7ed"
+	return "sha256:cac535a29dc12c2dc84e571339baf18dded5a90f1bda3d22692e82d483a13a0f"
 }
 func (d *AuthorizationOperatorDispatcher) WriteFrame(frame []byte) error {
 	v, err := servicePayload(frame)
@@ -22857,6 +23692,10 @@ func (d *AuthorizationOperatorDispatcher) WriteFrame(frame []byte) error {
 	case "ObserveChangeRequest":
 		return DispatchError("wrong_mode")
 	case "ListChangeRequests":
+		return DispatchError("wrong_mode")
+	case "RequestSetRules":
+		return DispatchError("wrong_mode")
+	case "ListSetRulesRequests":
 		return DispatchError("wrong_mode")
 	case "SetDefault":
 		return DispatchError("wrong_mode")
@@ -23172,6 +24011,36 @@ func (d *AuthorizationOperatorDispatcher) ExchangeFrameContext(ctx context.Conte
 		h, done := d.handler(ctx, v)
 		defer done()
 		payload, err := d.invokeListChangeRequests(h, args)
+		return serviceReply(v, payload, err)
+	case "RequestSetRules":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOAAuthorizationOperatorRequestSetRulesArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeRequestSetRules(h, args)
+		return serviceReply(v, payload, err)
+	case "ListSetRulesRequests":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOAAuthorizationOperatorListSetRulesRequestsArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeListSetRulesRequests(h, args)
 		return serviceReply(v, payload, err)
 	case "SetDefault":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -23808,6 +24677,72 @@ func (d *AuthorizationOperatorDispatcher) invokeListChangeRequests(h Authorizati
 	r := &reader{buf: []byte(payload), depth: 1}
 	r.ws()
 	if _, e := r.decodeOAAuthorizationOperatorListChangeRequestsResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
+func (d *AuthorizationOperatorDispatcher) invokeRequestSetRules(h AuthorizationOperator, args *oaAuthorizationOperatorRequestSetRulesArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.rights/operator@1", "RequestSetRules", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result SetRulesRequest
+	result, err = h.RequestSetRules(args.Change, args.WaitMs)
+	if err != nil {
+		return
+	}
+	value := oaAuthorizationOperatorRequestSetRulesResult{Value: result}
+	payload = Raw(encOAAuthorizationOperatorRequestSetRulesResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOAAuthorizationOperatorRequestSetRulesResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
+func (d *AuthorizationOperatorDispatcher) invokeListSetRulesRequests(h AuthorizationOperator, args *oaAuthorizationOperatorListSetRulesRequestsArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.rights/operator@1", "ListSetRulesRequests", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result SetRulesRequestPage
+	result, err = h.ListSetRulesRequests()
+	if err != nil {
+		return
+	}
+	value := oaAuthorizationOperatorListSetRulesRequestsResult{Value: result}
+	payload = Raw(encOAAuthorizationOperatorListSetRulesRequestsResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOAAuthorizationOperatorListSetRulesRequestsResult(); e != nil {
 		payload = ""
 		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 		return
@@ -25598,6 +26533,21 @@ func DecodeChangeRequestPageAt(in []byte,depth,limit int)(*ChangeRequestPage,int
 func EncodeChangeRequestPageAt(v *ChangeRequestPage,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encChangeRequestPage(nil,v,depth);if _,_,e:=DecodeChangeRequestPageAt(out,depth,64);e!=nil{panic(e)};return out}
 func EncodeChangeRequestPage(v *ChangeRequestPage)[]byte{return append(EncodeChangeRequestPageAt(v,0),"\n"...)}
 func DecodeChangeRequestPage(in []byte)(*ChangeRequestPage,error){v,n,e:=DecodeChangeRequestPageAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
+func DecodeSetRulesChangeAt(in []byte,depth,limit int)(*SetRulesChange,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeSetRulesChange();return v,r.pos,e}
+func EncodeSetRulesChangeAt(v *SetRulesChange,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encSetRulesChange(nil,v,depth);if _,_,e:=DecodeSetRulesChangeAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodeSetRulesChange(v *SetRulesChange)[]byte{return append(EncodeSetRulesChangeAt(v,0),"\n"...)}
+func DecodeSetRulesChange(in []byte)(*SetRulesChange,error){v,n,e:=DecodeSetRulesChangeAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
+func DecodeSetRulesRequestAt(in []byte,depth,limit int)(*SetRulesRequest,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeSetRulesRequest();return v,r.pos,e}
+func EncodeSetRulesRequestAt(v *SetRulesRequest,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encSetRulesRequest(nil,v,depth);if _,_,e:=DecodeSetRulesRequestAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodeSetRulesRequest(v *SetRulesRequest)[]byte{return append(EncodeSetRulesRequestAt(v,0),"\n"...)}
+func DecodeSetRulesRequest(in []byte)(*SetRulesRequest,error){v,n,e:=DecodeSetRulesRequestAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
+func DecodeSetRulesRequestPageAt(in []byte,depth,limit int)(*SetRulesRequestPage,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeSetRulesRequestPage();return v,r.pos,e}
+func EncodeSetRulesRequestPageAt(v *SetRulesRequestPage,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encSetRulesRequestPage(nil,v,depth);if _,_,e:=DecodeSetRulesRequestPageAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodeSetRulesRequestPage(v *SetRulesRequestPage)[]byte{return append(EncodeSetRulesRequestPageAt(v,0),"\n"...)}
+func DecodeSetRulesRequestPage(in []byte)(*SetRulesRequestPage,error){v,n,e:=DecodeSetRulesRequestPageAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
 
 func DecodePermissionKeyAt(in []byte,depth,limit int)(*PermissionKey,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodePermissionKey();return v,r.pos,e}
 func EncodePermissionKeyAt(v *PermissionKey,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encPermissionKey(nil,v,depth);if _,_,e:=DecodePermissionKeyAt(out,depth,64);e!=nil{panic(e)};return out}

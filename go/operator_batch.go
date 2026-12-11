@@ -38,10 +38,44 @@ func (p *DecisionPolicy) changeRules(ctx context.Context, expected string, rules
 	return p.changeRulesBounded(ctx, work, expected, rules, edit, authorize, nil, false, false, maxGroupedRules, nil)
 }
 
+// ChangeRuleSet writes 1..64 permits for one subject, each on its own action
+// and resource, in one conditional rights edit with one setter, time, reason
+// and expiry. An opposite rule on a target is replaced. Every member is
+// checked before any is written; a refused member writes none. An applied
+// edit also returns each member's rule time as the edit wrote it, in member
+// order.
+func (p *DecisionPolicy) ChangeRuleSet(ctx context.Context, expected string, rules []wire.PolicyRule, edit RuleEdit, authorize func() error) (wire.PolicyEdit, []string, error) {
+	if edit.Permit == nil || !*edit.Permit || edit.QuestionID != "" || edit.PreserveOtherSetter || edit.HostBinding != "" {
+		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeInvalid}, nil, nil
+	}
+	work, err := p.beginDecisionEdit(ctx)
+	if err != nil {
+		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeUnavailable}, nil, err
+	}
+	defer work.finish()
+	set := slices.Clone(rules)
+	var written []string
+	result, err := p.changeRulesBounded(ctx, work, expected, set, edit, authorize, nil, true, false, MaxPermissionEffect, func(f decisionFile, _ string) {
+		written = make([]string, len(set))
+		key := keyOnce()
+		for i, rule := range set {
+			if current, found := decidingRule(f.Rules, rule.Subject, rule.Action, rule.Resource, p.now(), key); found {
+				written[i] = current.SetAt
+			}
+		}
+	})
+	if result.Outcome != wire.PolicyEditOutcomeApplied {
+		written = nil
+	}
+	return result, written, err
+}
+
 // The caller owns work admission through preparation and the save and report.
-// Pairing permits heterogeneous exact resources. Legacy fanout admits one
+// Set mode admits distinct action and resource pairs on heterogeneous exact
+// resources; with a receipt it is remote pairing. Legacy fanout admits one
 // action over distinct exact resources, one rule per target.
-func (p *DecisionPolicy) changeRulesBounded(ctx context.Context, work *decisionEditAdmission, expected string, rules []wire.PolicyRule, edit RuleEdit, authorize func() error, receipt *operatorAllowReceipt, pairing, fanout bool, limit int, observe func(decisionFile, string)) (wire.PolicyEdit, error) {
+func (p *DecisionPolicy) changeRulesBounded(ctx context.Context, work *decisionEditAdmission, expected string, rules []wire.PolicyRule, edit RuleEdit, authorize func() error, receipt *operatorAllowReceipt, set, fanout bool, limit int, observe func(decisionFile, string)) (wire.PolicyEdit, error) {
+	pairing := set
 	providerSetup := receipt != nil && !pairing && providerFirstUseRules(rules)
 	bindHosts := receipt != nil && receipt.bindHosts
 	fanout = fanout && receipt != nil && !pairing && legacyFanout(rules)
@@ -62,7 +96,7 @@ func (p *DecisionPolicy) changeRulesBounded(ctx context.Context, work *decisionE
 	if err != nil {
 		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeInvalid}, nil
 	}
-	if pairing && (!remoteSubject(base) || by.Account != base.Account) {
+	if pairing && receipt != nil && (!remoteSubject(base) || by.Account != base.Account) {
 		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeInvalid}, nil
 	}
 	for i := range rules {

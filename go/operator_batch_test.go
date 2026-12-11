@@ -245,3 +245,46 @@ func TestGroupedExactDeadlineIsRecheckedAtEditTime(t *testing.T) {
 		t.Fatalf("late grouped edit %v", err)
 	}
 }
+
+func TestRuleSetWritesAllOrNone(t *testing.T) {
+	f := newMetaFixture(t)
+	if err := f.p.RegisterAction(pairedWrite); err != nil {
+		t.Fatal(err)
+	}
+	permit := true
+	set := []wire.PolicyRule{
+		{Subject: f.appA, Action: pairedWrite, Resource: "output:image", Permit: true},
+		{Subject: f.appA, Action: decisionAction, Resource: "host:openrouter", Permit: true},
+		{Subject: f.appA, Action: "vendor.example/not-catalogued", Resource: "account", Permit: true},
+		{Subject: f.appA, Action: pairedWrite, Resource: "output:video", Permit: true},
+	}
+	before := f.revision(t)
+	edit, _, err := f.p.ChangeRuleSet(context.Background(), before, set, RuleEdit{Permit: &permit, By: f.panel}, func() error { return nil })
+	if err != nil || edit.Outcome != wire.PolicyEditOutcomeInvalid || f.revision(t) != before {
+		t.Fatalf("a refused member must write none: %+v %v", edit, err)
+	}
+	for _, rule := range set {
+		if read := f.p.ReadRule(rule.Subject, rule.Action, rule.Resource); read.Record != nil {
+			t.Fatalf("member written from a refused set: %+v", read)
+		}
+	}
+	set = append(set[:2], set[3])
+	edit, written, err := f.p.ChangeRuleSet(context.Background(), before, set, RuleEdit{Permit: &permit, By: f.panel, Why: "one command"}, func() error { return nil })
+	if err != nil || edit.Outcome != wire.PolicyEditOutcomeApplied || len(written) != len(set) {
+		t.Fatalf("set: %+v %v %v", edit, written, err)
+	}
+	for i, rule := range set {
+		if read := f.p.ReadRule(rule.Subject, rule.Action, rule.Resource); read.Record == nil || written[i] == "" || read.Record.SetAt != written[i] {
+			t.Fatalf("member %d's written time %q, read %+v", i, written[i], read.Record)
+		}
+	}
+	for _, rule := range set {
+		if f.p.Decide(rule.Subject, rule.Action, rule.Resource).Outcome != wire.DecisionOutcomePermitted {
+			t.Fatalf("set member was not written: %+v", rule)
+		}
+	}
+	dup := []wire.PolicyRule{set[0], set[0]}
+	if edit, _, _ := f.p.ChangeRuleSet(context.Background(), "", dup, RuleEdit{Permit: &permit, By: f.panel}, func() error { return nil }); edit.Outcome != wire.PolicyEditOutcomeInvalid {
+		t.Fatalf("a repeated pair must be invalid: %+v", edit)
+	}
+}

@@ -37,14 +37,16 @@ type Service struct {
 	Endpoint string
 	policy   *Policy
 	admin    string
-	l        listen.Listener
-	asks     Asker
-	mu       sync.Mutex
-	closed   bool
-	live     map[listen.Conn]struct{}
-	holds    map[*holder]struct{}
-	wg       sync.WaitGroup
-	awake    func(who, why string) (func(), error)
+	// adminSecret is the admin secret itself; it lives only in this process.
+	adminSecret string
+	l           listen.Listener
+	asks        Asker
+	mu          sync.Mutex
+	closed      bool
+	live        map[listen.Conn]struct{}
+	holds       map[*holder]struct{}
+	wg          sync.WaitGroup
+	awake       func(who, why string) (func(), error)
 	// leases writes each wake hold into the resource lease book and reads the
 	// holds back from the table (awake_leases.go); nil keeps the listing this
 	// service makes itself.
@@ -55,7 +57,7 @@ type Service struct {
 // ErrNoStateRoot refuses a start whose state folder is empty or relative:
 // the policy and admin secret are kept in an absolute folder of this account
 // and nowhere else (storage STO-L3).
-var ErrNoStateRoot = errors.New("rights: no state root: policy.json and admin.secret need an absolute folder of this account")
+var ErrNoStateRoot = errors.New("rights: no state root: policy.json needs an absolute folder of this account")
 
 // Start listens on endpoint with the policy in stateDir. A registration this
 // service cannot decide goes to asker as a Question.
@@ -83,14 +85,11 @@ func StartWithWake(endpoint, stateDir string, asker Asker, factory WakeFactory) 
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(stateDir, "admin.secret"), []byte(admin), 0o600); err != nil {
-		return nil, err
-	}
 	l, err := listen.Listen(endpoint)
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{Endpoint: endpoint, policy: policy, admin: hashOf(admin), l: l,
+	s := &Service{Endpoint: endpoint, policy: policy, admin: hashOf(admin), adminSecret: admin, l: l,
 		asks: asker, live: map[listen.Conn]struct{}{}, holds: map[*holder]struct{}{}, awake: keepAwake}
 	if factory != nil {
 		s.wake, err = factory()
@@ -397,3 +396,7 @@ func startGuard(endpoint string) error {
 	}
 	return nil
 }
+
+// AdminSecret is the secret an administering client sends. It is kept in
+// this process only, so only the program that started the service holds it.
+func (s *Service) AdminSecret() string { return s.adminSecret }

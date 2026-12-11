@@ -117,18 +117,10 @@ func (p *DecisionPolicy) PublishAction(expected string, description wire.ActionD
 			capture(f)
 			return nil, noWrite
 		}
-		if index < 0 && len(f.Descriptions) >= maxRetainedDecisionActions {
-			result = wire.DescriptionEdit{Outcome: wire.ActionEditOutcomeExhausted}
-			return nil, noWrite
-		}
 		catalogue := p.catalogue(f)
 		if !slices.Contains(catalogue, description.Action) {
 			if slices.Contains(p.installationActions, description.Action) {
 				result = wire.DescriptionEdit{Outcome: wire.ActionEditOutcomeInvalid}
-				return nil, noWrite
-			}
-			if p.actionCatalogueFull(catalogue) {
-				result.Outcome = wire.ActionEditOutcomeExhausted
 				return nil, noWrite
 			}
 			addAction(&f, registeredAction{Action: description.Action, By: by, At: stamp(p.now())})
@@ -143,12 +135,19 @@ func (p *DecisionPolicy) PublishAction(expected string, description wire.ActionD
 			})
 		}
 		f.Profile = DecisionProfile
+		if !fitsStore(f, 0) {
+			result = wire.DescriptionEdit{Outcome: wire.ActionEditOutcomeExhausted}
+			return nil, noWrite
+		}
 		result.Outcome = wire.ActionEditOutcomeApplied
 		capture(f)
 		return json.Marshal(f)
 	})
 	if errors.Is(err, noWrite) {
 		return result, nil
+	}
+	if errors.Is(err, errStateBound) {
+		return wire.DescriptionEdit{Outcome: wire.ActionEditOutcomeExhausted}, nil
 	}
 	if err != nil {
 		return wire.DescriptionEdit{Outcome: wire.ActionEditOutcomeUnavailable}, err

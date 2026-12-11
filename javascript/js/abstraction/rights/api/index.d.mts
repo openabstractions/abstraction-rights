@@ -123,10 +123,14 @@ export declare class AuthorizationOperatorClient {
   listDefaults(): Promise<DefaultPage>;
   /** Request one typed rights change (RIGHTS-O17). The Panel window applies its changes through the direct methods. Any other operator program's change becomes a pending request the person confirms in a person-only popup the service words; the call waits up to wait_ms for the answer and then returns pending with the request id. A request expires ten minutes after it was made. Allow applies exactly that change, once. A caller whose own connection-bound token is elevated is exempt while the elevated-callers default is on: its change applies at once. Every applied change writes an Activity line with Undo. An earlier operator@1 service returns unknown_method; a caller must not fall back to a direct edit. */
   requestChange(change: PolicyChange, waitMs: bigint): Promise<ChangeRequestState>;
-  /** Wait up to wait_ms for one request this operator program made to settle and report its state (RIGHTS-O17). A request of another program, or one the service no longer holds, is unknown. */
+  /** Wait up to wait_ms for one request this operator program made to settle and report its state (RIGHTS-O17). A request of another program, or one the service no longer holds, is unknown. A set request reads with change absent; ListSetRulesRequests shows its permits. */
   observeChangeRequest(id: string, waitMs: bigint): Promise<ChangeRequestState>;
-  /** List the change requests this operator program made that the service still holds (RIGHTS-O17). */
+  /** List the change requests this operator program made that the service still holds (RIGHTS-O17). Set requests are listed by ListSetRulesRequests. */
   listChangeRequests(): Promise<ChangeRequestPage>;
+  /** Request several permits for one app as one change (RIGHTS-O17): one request, one question in the person-only popup, and one edit on Allow. The call waits up to wait_ms for the answer and then returns pending with the request id; ObserveChangeRequest follows it. An identical pending request is joined. An elevated caller is exempt as for RequestChange. An earlier operator@1 service returns unknown_method; a caller must not fall back to a direct edit or to one request per permit. */
+  requestSetRules(change: SetRulesChange, waitMs: bigint): Promise<SetRulesRequest>;
+  /** List the set requests this operator program made that the service still holds (RIGHTS-O17). */
+  listSetRulesRequests(): Promise<SetRulesRequestPage>;
   /** Atomically compare the expected durable revision and turn one configured account-wide default on or off, recording the operator subject and service time. An unconfigured name is invalid. Authorization and revision are rechecked after lock waiting. The next fresh decision observes the switch. No rule is written or removed. An earlier operator@1 service returns unknown_method. */
   setDefault(expectedRevision: string, name: string, on: boolean): Promise<DefaultEdit>;
 }
@@ -380,6 +384,9 @@ export interface JsonRecords {
   PolicyChange: PolicyChange;
   ChangeRequestState: ChangeRequestState;
   ChangeRequestPage: ChangeRequestPage;
+  SetRulesChange: SetRulesChange;
+  SetRulesRequest: SetRulesRequest;
+  SetRulesRequestPage: SetRulesRequestPage;
   PermissionKey: PermissionKey;
   ResourceSelector: ResourceSelector;
   PermissionSelection: PermissionSelection;
@@ -567,16 +574,18 @@ export type PolicyObservationOutcome = (typeof PolicyObservationOutcome)[keyof t
 export declare const PolicyObservationOutcome: Readonly<{ Changed: "changed"; Unchanged: "unchanged"; Gap: "gap"; Invalid: "invalid"; Forbidden: "forbidden"; Unavailable: "unavailable" }>;
 
 // Latest-policy enumeration: 1..64 requested rules and at most 256 KiB encoded
-// reply, including catalogue, cursor and indentation. Catalogue is the
-// configured seed plus registered actions, sorted, bounded to 64 actions of 128
-// bytes. Rules are every retained rule, including expired rules the next write
-// removes; ReadRule reports expiry and provenance. Page carries the exact
-// durable content revision. A noncomplete page has a nonempty next cursor.
-// Refusals have empty revision/catalog/rules/next and complete=false. Cursors
-// are at most 256 UTF-8 bytes, bind receiving account/program and host
-// epoch/revision, and return gap after change/restart/scope mismatch. Restart
-// from empty cursor. No immutable multipage snapshot or historical change
-// replay is promised.
+// reply, including catalogue, cursor and indentation. Catalog names the actions
+// of this page: every action its rules name, then the seed and installation
+// actions, then other registered actions by name, sorted, at most 64 names of
+// 128 bytes. Pages together carry every rule. Read the whole catalogue with
+// ListActionDescriptions. Rules are every retained rule, including expired
+// rules the next write removes; ReadRule reports expiry and provenance. Page
+// carries the exact durable content revision. A noncomplete page has a nonempty
+// next cursor. Refusals have empty revision/catalog/rules/next and
+// complete=false. Cursors are at most 256 UTF-8 bytes, bind receiving
+// account/program and host epoch/revision, and return gap after
+// change/restart/scope mismatch. Restart from empty cursor. No immutable
+// multipage snapshot or historical change replay is promised.
 export interface PolicyPage {
   outcome: PolicyPageOutcome;
   revision: string;
@@ -855,6 +864,35 @@ export declare class ServiceError extends Error {
 export type ServiceErrorCode = (typeof ServiceErrorCode)[keyof typeof ServiceErrorCode];
 export declare const ServiceErrorCode: Readonly<{ HandlerError: "handler_error"; InvalidResult: "invalid_result"; UnknownVersion: "unknown_version"; UnknownService: "unknown_service"; UnknownMethod: "unknown_method"; WrongMode: "wrong_mode"; Internal: "internal" }>;
 
+// Several permits for one app that the person allows with one answer
+// (RIGHTS-O17). rules holds 1..64 permits for one subject, each with its own
+// action and resource; ttl_ms and why apply to all of them with SetRuleFor's
+// bounds. An empty expected_revision applies at the revision current when the
+// change is applied; a nonempty one conflicts when the policy changed. Allow
+// writes all of them in one edit or none.
+export interface SetRulesChange {
+  expectedRevision: string;
+  rules: PolicyRule[];
+  ttlMs: bigint;
+  why: string;
+}
+
+// One set request as the service holds it. state is the request's outcome, id,
+// revision, expiry and exemption, with state.change absent; change is the set
+// the person was asked about. unknown, invalid, forbidden and unavailable carry
+// no change.
+export interface SetRulesRequest {
+  state: ChangeRequestState;
+  change: SetRulesChange | null;
+}
+
+// The set requests this operator program made that the service still holds,
+// newest first, at most 64. Refusals carry none.
+export interface SetRulesRequestPage {
+  outcome: PolicyPageOutcome;
+  requests: SetRulesRequest[];
+}
+
 // [Subject](https://openabstractions.github.io/reference.html#concept-rights.subject):
 // Receiving policy account and program target. Native programs use the shared
 // absolute-path/MSIX grammar; a signed application's rules name
@@ -978,6 +1016,12 @@ export declare function decodeSelectorRulesEdit(data: Uint8Array): SelectorRules
 
 export declare function decodeSelectorRulesResult(data: Uint8Array): SelectorRulesResult;
 
+export declare function decodeSetRulesChange(data: Uint8Array): SetRulesChange;
+
+export declare function decodeSetRulesRequest(data: Uint8Array): SetRulesRequest;
+
+export declare function decodeSetRulesRequestPage(data: Uint8Array): SetRulesRequestPage;
+
 export declare function decodeSubject(data: Uint8Array): Subject;
 
 export declare function encode(v: Request): Uint8Array;
@@ -1083,6 +1127,12 @@ export declare function encodeSelectorRuleRecord(v: SelectorRuleRecord): Uint8Ar
 export declare function encodeSelectorRulesEdit(v: SelectorRulesEdit): Uint8Array;
 
 export declare function encodeSelectorRulesResult(v: SelectorRulesResult): Uint8Array;
+
+export declare function encodeSetRulesChange(v: SetRulesChange): Uint8Array;
+
+export declare function encodeSetRulesRequest(v: SetRulesRequest): Uint8Array;
+
+export declare function encodeSetRulesRequestPage(v: SetRulesRequestPage): Uint8Array;
 
 export declare function encodeSubject(v: Subject): Uint8Array;
 
@@ -1193,6 +1243,12 @@ export declare function newSelectorRuleRecord(): SelectorRuleRecord;
 export declare function newSelectorRulesEdit(): SelectorRulesEdit;
 
 export declare function newSelectorRulesResult(): SelectorRulesResult;
+
+export declare function newSetRulesChange(): SetRulesChange;
+
+export declare function newSetRulesRequest(): SetRulesRequest;
+
+export declare function newSetRulesRequestPage(): SetRulesRequestPage;
 
 export declare function newSubject(): Subject;
 

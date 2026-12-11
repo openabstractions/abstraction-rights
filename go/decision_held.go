@@ -36,13 +36,16 @@ type heldDecision struct {
 	// when no end came between the start of the read and its keep.
 	gen  uint64
 	data []byte
+	// absent holds a read that found no state file.
+	absent bool
 }
 
-// take returns the held bytes while the hold reports no change.
+// take returns the held bytes while the hold reports no change. A held
+// absent state returns nil bytes.
 func (h *heldDecision) take() ([]byte, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.data == nil || h.changedLocked() {
+	if h.data == nil && !h.absent || h.changedLocked() {
 		return nil, false
 	}
 	return h.data, true
@@ -58,7 +61,7 @@ func (h *heldDecision) changedLocked() bool {
 		return false
 	}
 	h.gen++
-	h.data = nil
+	h.data, h.absent = nil, false
 	if h.hold.Ended() {
 		h.hold.Close()
 		h.hold = nil
@@ -82,11 +85,12 @@ func (h *heldDecision) begin(path string) uint64 {
 }
 
 // keep holds data read under gen, unless the hold on the bytes ended since.
+// Nil data holds an absent state.
 func (h *heldDecision) keep(gen uint64, data []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.hold != nil && gen == h.gen && data != nil {
-		h.data = data
+	if h.hold != nil && gen == h.gen {
+		h.data, h.absent = data, data == nil
 	}
 }
 
@@ -95,7 +99,7 @@ func (h *heldDecision) drop() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.gen++
-	h.data = nil
+	h.data, h.absent = nil, false
 }
 
 // close releases the hold; later reads hold nothing.
@@ -103,7 +107,7 @@ func (h *heldDecision) close() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.closed = true
-	h.data = nil
+	h.data, h.absent = nil, false
 	if h.hold != nil {
 		h.hold.Close()
 		h.hold = nil

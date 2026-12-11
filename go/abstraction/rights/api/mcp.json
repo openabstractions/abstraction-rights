@@ -165,6 +165,20 @@
       "class": "effect",
       "contract": "abstraction.rights/operator@1",
       "idempotency_key": "",
+      "method": "RequestSetRules",
+      "trait": "idempotent"
+    },
+    {
+      "class": "read",
+      "contract": "abstraction.rights/operator@1",
+      "idempotency_key": "",
+      "method": "ListSetRulesRequests",
+      "trait": "readonly"
+    },
+    {
+      "class": "effect",
+      "contract": "abstraction.rights/operator@1",
+      "idempotency_key": "",
       "method": "SetDefault",
       "trait": "idempotent"
     },

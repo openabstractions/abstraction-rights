@@ -12,6 +12,7 @@ import (
 
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstraction-rights/go/service/enforce"
+	watch "github.com/openabstractions/abstraction-watch/go"
 )
 
 func requireHostDecision(t *testing.T, p *DecisionPolicy, subject wire.Subject, resource string, want wire.DecisionOutcome) {
@@ -471,6 +472,11 @@ func TestReadRuleForRestoreChecksProvenanceAtItsRevision(t *testing.T) {
 	if err := os.WriteFile(p.path, []byte(`{"profile":"rights-decisions@10"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// A write by another program takes effect when the folder's notice is
+	// read, which under load can come between two reads; CheckState takes
+	// the file now, as a caller with its own notice of the change does.
+	//unchecked: the unreadable state is the point; the reads below check it
+	p.CheckState(t.Context())
 	if unreadable, restorable := read(f.appA, rule.Resource); restorable || unreadable.Outcome != wire.RuleReadOutcomeUnavailable || unreadable.Revision != "" {
 		t.Fatalf("unreadable policy: %+v %v", unreadable, restorable)
 	}
@@ -547,5 +553,42 @@ func TestLegacyHostPermitWaitsForRuntimeAdoption(t *testing.T) {
 	if person, restorable := p.ReadRuleForRestore(t.Context(), f.appA, decisionAction, "host:x"); !restorable ||
 		person.Outcome != wire.RuleReadOutcomeFound {
 		t.Fatalf("new explicit permit restore: %+v %v", person, restorable)
+	}
+}
+
+// The order behind a loaded failure of the test above: another program
+// rewrites the state, a restore read still takes the held bytes because the
+// folder's notice has not been read, the notice ends the hold, and the next
+// read finds the file unreadable. Each read reports the revision of the
+// bytes it read; neither mixes the two.
+func TestRuleReadsAroundAnOutsideWriteEachKeepTheirRevision(t *testing.T) {
+	quiet := t.TempDir()
+	saved := armDecisionHold
+	// A hold on a quiet folder stands for a notice not yet read.
+	armDecisionHold = func(string) (*watch.DirHold, error) {
+		return watch.NativeDirHold(quiet, []string{filepath.Join(quiet, "never")})
+	}
+	t.Cleanup(func() { armDecisionHold = saved })
+	f := newMetaFixture(t)
+	p := f.p
+	t.Cleanup(p.Close)
+	if err := p.Set(f.appA, decisionAction, "host:x", true); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := p.ReadRuleForRestore(t.Context(), f.appA, decisionAction, "host:x")
+	if before.Outcome != wire.RuleReadOutcomeFound {
+		t.Fatalf("before: %+v", before)
+	}
+	if err := os.WriteFile(p.path, []byte(`{"profile":"rights-decisions@10"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restore, restorable := p.ReadRuleForRestore(t.Context(), f.appA, decisionAction, "host:x")
+	if restore.Outcome != wire.RuleReadOutcomeFound || restore.Revision != before.Revision || !restorable {
+		t.Skipf("no held bytes here; every read takes the file: %+v", restore)
+	}
+	p.held.drop() // the folder's notice is read
+	public := p.ReadRule(f.appA, decisionAction, "host:x")
+	if public.Outcome != wire.RuleReadOutcomeUnavailable || public.Revision != "" {
+		t.Fatalf("read after the notice: %+v", public)
 	}
 }

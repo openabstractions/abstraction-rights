@@ -1104,16 +1104,18 @@ pub struct PolicyRule {
 }
 
 /// Latest-policy enumeration: 1..64 requested rules and at most 256 KiB encoded
-/// reply, including catalogue, cursor and indentation. Catalogue is the
-/// configured seed plus registered actions, sorted, bounded to 64 actions of
-/// 128 bytes. Rules are every retained rule, including expired rules the next
-/// write removes; ReadRule reports expiry and provenance. Page carries the
-/// exact durable content revision. A noncomplete page has a nonempty next
-/// cursor. Refusals have empty revision/catalog/rules/next and complete=false.
-/// Cursors are at most 256 UTF-8 bytes, bind receiving account/program and host
-/// epoch/revision, and return gap after change/restart/scope mismatch. Restart
-/// from empty cursor. No immutable multipage snapshot or historical change
-/// replay is promised.
+/// reply, including catalogue, cursor and indentation. Catalog names the
+/// actions of this page: every action its rules name, then the seed and
+/// installation actions, then other registered actions by name, sorted, at most
+/// 64 names of 128 bytes. Pages together carry every rule. Read the whole
+/// catalogue with ListActionDescriptions. Rules are every retained rule,
+/// including expired rules the next write removes; ReadRule reports expiry and
+/// provenance. Page carries the exact durable content revision. A noncomplete
+/// page has a nonempty next cursor. Refusals have empty
+/// revision/catalog/rules/next and complete=false. Cursors are at most 256
+/// UTF-8 bytes, bind receiving account/program and host epoch/revision, and
+/// return gap after change/restart/scope mismatch. Restart from empty cursor.
+/// No immutable multipage snapshot or historical change replay is promised.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PolicyPage {
     pub outcome: PolicyPageOutcome,
@@ -1433,6 +1435,38 @@ pub struct ChangeRequestState {
 pub struct ChangeRequestPage {
     pub outcome: PolicyPageOutcome,
     pub requests: ::std::vec::Vec<ChangeRequestState>,
+}
+
+/// Several permits for one app that the person allows with one answer
+/// (RIGHTS-O17). rules holds 1..64 permits for one subject, each with its own
+/// action and resource; ttl_ms and why apply to all of them with SetRuleFor's
+/// bounds. An empty expected_revision applies at the revision current when the
+/// change is applied; a nonempty one conflicts when the policy changed. Allow
+/// writes all of them in one edit or none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SetRulesChange {
+    pub expected_revision: ::std::string::String,
+    pub rules: ::std::vec::Vec<PolicyRule>,
+    pub ttl_ms: i64,
+    pub why: ::std::string::String,
+}
+
+/// One set request as the service holds it. state is the request's outcome, id,
+/// revision, expiry and exemption, with state.change absent; change is the set
+/// the person was asked about. unknown, invalid, forbidden and unavailable
+/// carry no change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetRulesRequest {
+    pub state: ChangeRequestState,
+    pub change: ::std::option::Option<SetRulesChange>,
+}
+
+/// The set requests this operator program made that the service still holds,
+/// newest first, at most 64. Refusals carry none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetRulesRequestPage {
+    pub outcome: PolicyPageOutcome,
+    pub requests: ::std::vec::Vec<SetRulesRequest>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1805,6 +1839,16 @@ struct OAAuthorizationOperatorListChangeRequestsArguments {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OAAuthorizationOperatorRequestSetRulesArguments {
+    change: SetRulesChange,
+    wait_ms: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OAAuthorizationOperatorListSetRulesRequestsArguments {
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct OAAuthorizationOperatorSetDefaultArguments {
     expected_revision: ::std::string::String,
     name: ::std::string::String,
@@ -2038,6 +2082,16 @@ struct OAAuthorizationOperatorObserveChangeRequestResult {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OAAuthorizationOperatorListChangeRequestsResult {
     value: ChangeRequestPage,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OAAuthorizationOperatorRequestSetRulesResult {
+    value: SetRulesRequest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OAAuthorizationOperatorListSetRulesRequestsResult {
+    value: SetRulesRequestPage,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3314,6 +3368,89 @@ fn enc_change_request_page(out: &mut ::std::vec::Vec<u8>, v: &ChangeRequestPage,
     out.push(b'}');
 }
 
+fn enc_set_rules_change(out: &mut ::std::vec::Vec<u8>, v: &SetRulesChange, depth: i32) {
+    let n = v.expected_revision.len();
+    if n > 128 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.expected_revision.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.rules.len();
+    if !(1..=64).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !(0..=31536000000).contains(&v.ttl_ms) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.why.len();
+    if n > 256 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.why.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "expected_revision");
+    out.extend_from_slice(b": ");
+    esc(out, &v.expected_revision);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "rules");
+    out.extend_from_slice(b": ");
+    enc_list(out, &v.rules, depth + 1, enc_policy_rule);
+    if v.ttl_ms != 0 {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "ttl_ms");
+        out.extend_from_slice(b": ");
+        num(out, v.ttl_ms);
+    }
+    if !v.why.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "why");
+        out.extend_from_slice(b": ");
+        esc(out, &v.why);
+    }
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_set_rules_request(out: &mut ::std::vec::Vec<u8>, v: &SetRulesRequest, depth: i32) {
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "state");
+    out.extend_from_slice(b": ");
+    enc_change_request_state(out, &v.state, depth + 1);
+    if let Some(value) = &v.change {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "change");
+        out.extend_from_slice(b": ");
+        enc_set_rules_change(out, value, depth + 1);
+    }
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_set_rules_request_page(out: &mut ::std::vec::Vec<u8>, v: &SetRulesRequestPage, depth: i32) {
+    let n = v.requests.len();
+    if n > 64 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out.extend_from_slice(b": ");
+    esc(out, v.outcome.as_str());
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "requests");
+    out.extend_from_slice(b": ");
+    enc_list(out, &v.requests, depth + 1, enc_set_rules_request);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
 fn enc_permission_key(out: &mut ::std::vec::Vec<u8>, v: &PermissionKey, depth: i32) {
     out.push(b'{');
     out.push(b'\n');
@@ -4496,6 +4633,30 @@ fn enc_oa_authorization_operator_observe_change_request_arguments(out: &mut ::st
 }
 
 fn enc_oa_authorization_operator_list_change_requests_arguments(out: &mut ::std::vec::Vec<u8>, _v: &OAAuthorizationOperatorListChangeRequestsArguments, _depth: i32) {
+    out.push(b'{');
+    out.push(b'}');
+}
+
+fn enc_oa_authorization_operator_request_set_rules_arguments(out: &mut ::std::vec::Vec<u8>, v: &OAAuthorizationOperatorRequestSetRulesArguments, depth: i32) {
+    if !(0..=30000).contains(&v.wait_ms) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "change");
+    out.extend_from_slice(b": ");
+    enc_set_rules_change(out, &v.change, depth + 1);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "wait_ms");
+    out.extend_from_slice(b": ");
+    num(out, v.wait_ms);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_oa_authorization_operator_list_set_rules_requests_arguments(out: &mut ::std::vec::Vec<u8>, _v: &OAAuthorizationOperatorListSetRulesRequestsArguments, _depth: i32) {
     out.push(b'{');
     out.push(b'}');
 }
@@ -8036,6 +8197,230 @@ fn decode_change_request_page(r: &mut Reader) -> ::std::result::Result<ChangeReq
     })
 }
 
+fn decode_set_rules_change(r: &mut Reader) -> ::std::result::Result<SetRulesChange, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_expected_revision: ::std::string::String = ::std::default::Default::default();
+    let mut field_rules: ::std::vec::Vec<PolicyRule> = ::std::default::Default::default();
+    let mut field_ttl_ms: i64 = ::std::default::Default::default();
+    let mut field_why: ::std::string::String = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "expected_revision" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_expected_revision = r.string()?;
+                }
+                "rules" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_rules = decode_list(r, decode_policy_rule)?;
+                }
+                "ttl_ms" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_ttl_ms = r.integer(i64::MIN, i64::MAX)?;
+                }
+                "why" => {
+                    if seen & 8 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 8;
+                    field_why = r.string()?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 3 != 3 {
+        return r.refuse("missing_field");
+    }
+    let n = field_expected_revision.len();
+    if n > 128 { return r.refuse("bad_value"); }
+    if field_expected_revision.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_rules.len();
+    if !(1..=64).contains(&n) { return r.refuse("bad_value"); }
+    if !(0..=31536000000).contains(&field_ttl_ms) { return r.refuse("bad_value"); }
+    let n = field_why.len();
+    if n > 256 { return r.refuse("bad_value"); }
+    if field_why.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(SetRulesChange {
+        expected_revision: field_expected_revision,
+        rules: field_rules,
+        ttl_ms: field_ttl_ms,
+        why: field_why,
+    })
+}
+
+fn decode_set_rules_request(r: &mut Reader) -> ::std::result::Result<SetRulesRequest, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_state: ::std::option::Option<ChangeRequestState> = None;
+    let mut field_change: ::std::option::Option<SetRulesChange> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "state" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_state = Some(decode_change_request_state(r)?);
+                }
+                "change" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_change = Some(decode_set_rules_change(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_state) = field_state else {
+        return r.refuse("missing_field");
+    };
+    Ok(SetRulesRequest {
+        state: field_state,
+        change: field_change,
+    })
+}
+
+fn decode_set_rules_request_page(r: &mut Reader) -> ::std::result::Result<SetRulesRequestPage, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_outcome: ::std::option::Option<::std::string::String> = None;
+    let mut field_requests: ::std::vec::Vec<SetRulesRequest> = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "outcome" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_outcome = Some(r.string()?);
+                }
+                "requests" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_requests = decode_list(r, decode_set_rules_request)?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 3 != 3 {
+        return r.refuse("missing_field");
+    }
+    let n = field_requests.len();
+    if n > 64 { return r.refuse("bad_value"); }
+    let Some(field_outcome) = field_outcome.as_deref().and_then(PolicyPageOutcome::from_wire) else {
+        return r.refuse("bad_enum");
+    };
+    Ok(SetRulesRequestPage {
+        outcome: field_outcome,
+        requests: field_requests,
+    })
+}
+
 fn decode_permission_key(r: &mut Reader) -> ::std::result::Result<PermissionKey, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -11403,6 +11788,96 @@ fn decode_oa_authorization_operator_list_change_requests_arguments(r: &mut Reade
     Ok(OAAuthorizationOperatorListChangeRequestsArguments {})
 }
 
+fn decode_oa_authorization_operator_request_set_rules_arguments(r: &mut Reader) -> ::std::result::Result<OAAuthorizationOperatorRequestSetRulesArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_change: SetRulesChange = ::std::default::Default::default();
+    let mut field_wait_ms: i64 = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "change" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_change = decode_set_rules_change(r)?;
+                }
+                "wait_ms" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_wait_ms = r.integer(i64::MIN, i64::MAX)?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 3 != 3 {
+        return r.refuse("missing_field");
+    }
+    if !(0..=30000).contains(&field_wait_ms) { return r.refuse("bad_value"); }
+    Ok(OAAuthorizationOperatorRequestSetRulesArguments {
+        change: field_change,
+        wait_ms: field_wait_ms,
+    })
+}
+
+fn decode_oa_authorization_operator_list_set_rules_requests_arguments(r: &mut Reader) -> ::std::result::Result<OAAuthorizationOperatorListSetRulesRequestsArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    r.skip_ws();
+    if r.at() != b'}' {
+        if r.at() != b'"' {
+            return r.refuse("malformed");
+        }
+        r.string()?;
+        r.skip_ws();
+        if r.at() != b':' {
+            return r.refuse("malformed");
+        }
+        return r.refuse("unknown_field");
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    Ok(OAAuthorizationOperatorListSetRulesRequestsArguments {})
+}
+
 fn decode_oa_authorization_operator_set_default_arguments(r: &mut Reader) -> ::std::result::Result<OAAuthorizationOperatorSetDefaultArguments, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -13977,6 +14452,120 @@ fn decode_oa_authorization_operator_list_change_requests_result(r: &mut Reader) 
     })
 }
 
+fn decode_oa_authorization_operator_request_set_rules_result(r: &mut Reader) -> ::std::result::Result<OAAuthorizationOperatorRequestSetRulesResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<SetRulesRequest> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_set_rules_request(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OAAuthorizationOperatorRequestSetRulesResult {
+        value: field_value,
+    })
+}
+
+fn decode_oa_authorization_operator_list_set_rules_requests_result(r: &mut Reader) -> ::std::result::Result<OAAuthorizationOperatorListSetRulesRequestsResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<SetRulesRequestPage> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_set_rules_request_page(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OAAuthorizationOperatorListSetRulesRequestsResult {
+        value: field_value,
+    })
+}
+
 fn decode_oa_authorization_operator_set_default_result(r: &mut Reader) -> ::std::result::Result<OAAuthorizationOperatorSetDefaultResult, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -15390,6 +15979,60 @@ impl JsonRecord for ChangeRequestPage {
     }
 }
 
+impl JsonRecord for SetRulesChange {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_set_rules_change(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_set_rules_change(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
+impl JsonRecord for SetRulesRequest {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_set_rules_request(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_set_rules_request(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
+impl JsonRecord for SetRulesRequestPage {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_set_rules_request_page(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_set_rules_request_page(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
 impl JsonRecord for PermissionKey {
     fn to_json(&self) -> ::std::vec::Vec<u8> {
         let mut out = ::std::vec::Vec::new();
@@ -15832,6 +16475,23 @@ fn service_check_policy_change(v: &PolicyChange) -> ::std::result::Result<(), Re
     Ok(())
 }
 
+fn service_check_set_rules_change(v: &SetRulesChange) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let n = v.expected_revision.len();
+    if n > 128 { return r.refuse("bad_value"); }
+    if v.expected_revision.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = v.rules.len();
+    if !(1..=64).contains(&n) { return r.refuse("bad_value"); }
+    if !(0..=31536000000).contains(&v.ttl_ms) { return r.refuse("bad_value"); }
+    let n = v.why.len();
+    if n > 256 { return r.refuse("bad_value"); }
+    if v.why.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    for value in &v.rules {
+        service_check_policy_rule(value)?;
+    }
+    Ok(())
+}
+
 fn service_check_permission_key(_v: &PermissionKey) -> ::std::result::Result<(), Refusal> {
     Ok(())
 }
@@ -16031,6 +16691,17 @@ fn service_check_oa_authorization_operator_observe_change_request_arguments(v: &
 }
 
 fn service_check_oa_authorization_operator_list_change_requests_arguments(_v: &OAAuthorizationOperatorListChangeRequestsArguments) -> ::std::result::Result<(), Refusal> {
+    Ok(())
+}
+
+fn service_check_oa_authorization_operator_request_set_rules_arguments(v: &OAAuthorizationOperatorRequestSetRulesArguments) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    if !(0..=30000).contains(&v.wait_ms) { return r.refuse("bad_value"); }
+    service_check_set_rules_change(&v.change)?;
+    Ok(())
+}
+
+fn service_check_oa_authorization_operator_list_set_rules_requests_arguments(_v: &OAAuthorizationOperatorListSetRulesRequestsArguments) -> ::std::result::Result<(), Refusal> {
     Ok(())
 }
 
@@ -16439,11 +17110,24 @@ pub trait AuthorizationOperator {
     fn request_change(&self, change: PolicyChange, wait_ms: i64) -> ::std::result::Result<ChangeRequestState, Self::Error>;
     /// Wait up to wait_ms for one request this operator program made to settle
     /// and report its state (RIGHTS-O17). A request of another program, or one
-    /// the service no longer holds, is unknown.
+    /// the service no longer holds, is unknown. A set request reads with change
+    /// absent; ListSetRulesRequests shows its permits.
     fn observe_change_request(&self, id: ::std::string::String, wait_ms: i64) -> ::std::result::Result<ChangeRequestState, Self::Error>;
     /// List the change requests this operator program made that the service
-    /// still holds (RIGHTS-O17).
+    /// still holds (RIGHTS-O17). Set requests are listed by
+    /// ListSetRulesRequests.
     fn list_change_requests(&self) -> ::std::result::Result<ChangeRequestPage, Self::Error>;
+    /// Request several permits for one app as one change (RIGHTS-O17): one
+    /// request, one question in the person-only popup, and one edit on Allow.
+    /// The call waits up to wait_ms for the answer and then returns pending
+    /// with the request id; ObserveChangeRequest follows it. An identical
+    /// pending request is joined. An elevated caller is exempt as for
+    /// RequestChange. An earlier operator@1 service returns unknown_method; a
+    /// caller must not fall back to a direct edit or to one request per permit.
+    fn request_set_rules(&self, change: SetRulesChange, wait_ms: i64) -> ::std::result::Result<SetRulesRequest, Self::Error>;
+    /// List the set requests this operator program made that the service still
+    /// holds (RIGHTS-O17).
+    fn list_set_rules_requests(&self) -> ::std::result::Result<SetRulesRequestPage, Self::Error>;
     /// Atomically compare the expected durable revision and turn one configured
     /// account-wide default on or off, recording the operator subject and
     /// service time. An unconfigured name is invalid. Authorization and
@@ -16903,6 +17587,52 @@ impl<T: FrameTransport> AuthorizationOperator for AuthorizationOperatorClient<T>
             return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
         }
         let result = service_decode(&reply.payload, decode_oa_authorization_operator_list_change_requests_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
+    }
+
+    fn request_set_rules(&self, change: SetRulesChange, wait_ms: i64) -> ::std::result::Result<SetRulesRequest, Self::Error> {
+        let args = OAAuthorizationOperatorRequestSetRulesArguments { change, wait_ms };
+        let arguments = service_encode(&args, service_check_oa_authorization_operator_request_set_rules_arguments, enc_oa_authorization_operator_request_set_rules_arguments, decode_oa_authorization_operator_request_set_rules_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "RequestSetRules".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.rights/operator@1" || reply.method != "RequestSetRules" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_authorization_operator_request_set_rules_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
+    }
+
+    fn list_set_rules_requests(&self) -> ::std::result::Result<SetRulesRequestPage, Self::Error> {
+        let args = OAAuthorizationOperatorListSetRulesRequestsArguments {};
+        let arguments = service_encode(&args, service_check_oa_authorization_operator_list_set_rules_requests_arguments, enc_oa_authorization_operator_list_set_rules_requests_arguments, decode_oa_authorization_operator_list_set_rules_requests_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@1".into(), method: "ListSetRulesRequests".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.rights/operator@1" || reply.method != "ListSetRulesRequests" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_authorization_operator_list_set_rules_requests_result).map_err(CallError::Refusal)?;
         Ok(result.value)
     }
 
@@ -19095,6 +19825,177 @@ pub fn decode_change_request_page_document(data: &[u8]) -> ::std::result::Result
     Ok(v)
 }
 
+fn named_encode_set_rules_change(v: &SetRulesChange, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_set_rules_change(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_set_rules_change_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(SetRulesChange, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_set_rules_change(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_set_rules_change(v: &SetRulesChange, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_set_rules_change(v, depth)?;
+    decode_set_rules_change_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_set_rules_change_at(v: &SetRulesChange, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_set_rules_change(v, depth)?;
+    decode_set_rules_change_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_set_rules_change_document(v: &SetRulesChange) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_set_rules_change_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_set_rules_change_document(data: &[u8]) -> ::std::result::Result<SetRulesChange, Refusal> {
+    let (v, n) = decode_set_rules_change_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
+fn named_encode_set_rules_request(v: &SetRulesRequest, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_set_rules_request(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_set_rules_request_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(SetRulesRequest, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_set_rules_request(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_set_rules_request(v: &SetRulesRequest, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_set_rules_request(v, depth)?;
+    decode_set_rules_request_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_set_rules_request_at(v: &SetRulesRequest, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_set_rules_request(v, depth)?;
+    decode_set_rules_request_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_set_rules_request_document(v: &SetRulesRequest) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_set_rules_request_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_set_rules_request_document(data: &[u8]) -> ::std::result::Result<SetRulesRequest, Refusal> {
+    let (v, n) = decode_set_rules_request_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
+fn named_encode_set_rules_request_page(v: &SetRulesRequestPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_set_rules_request_page(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_set_rules_request_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(SetRulesRequestPage, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_set_rules_request_page(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_set_rules_request_page(v: &SetRulesRequestPage, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_set_rules_request_page(v, depth)?;
+    decode_set_rules_request_page_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_set_rules_request_page_at(v: &SetRulesRequestPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_set_rules_request_page(v, depth)?;
+    decode_set_rules_request_page_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_set_rules_request_page_document(v: &SetRulesRequestPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_set_rules_request_page_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_set_rules_request_page_document(data: &[u8]) -> ::std::result::Result<SetRulesRequestPage, Refusal> {
+    let (v, n) = decode_set_rules_request_page_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
 fn named_encode_permission_key(v: &PermissionKey, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
     match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
         let mut out = ::std::vec::Vec::new();
@@ -20710,6 +21611,42 @@ pub mod internal {
 
     pub fn encode_change_request_page_at(v: &super::ChangeRequestPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
         super::encode_change_request_page_at(v, depth)
+    }
+
+    pub fn decode_set_rules_change_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SetRulesChange, usize), super::Refusal> {
+        super::decode_set_rules_change_at(data, depth, limit)
+    }
+
+    pub fn check_set_rules_change(v: &super::SetRulesChange, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_set_rules_change(v, depth, limit)
+    }
+
+    pub fn encode_set_rules_change_at(v: &super::SetRulesChange, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_set_rules_change_at(v, depth)
+    }
+
+    pub fn decode_set_rules_request_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SetRulesRequest, usize), super::Refusal> {
+        super::decode_set_rules_request_at(data, depth, limit)
+    }
+
+    pub fn check_set_rules_request(v: &super::SetRulesRequest, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_set_rules_request(v, depth, limit)
+    }
+
+    pub fn encode_set_rules_request_at(v: &super::SetRulesRequest, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_set_rules_request_at(v, depth)
+    }
+
+    pub fn decode_set_rules_request_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SetRulesRequestPage, usize), super::Refusal> {
+        super::decode_set_rules_request_page_at(data, depth, limit)
+    }
+
+    pub fn check_set_rules_request_page(v: &super::SetRulesRequestPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_set_rules_request_page(v, depth, limit)
+    }
+
+    pub fn encode_set_rules_request_page_at(v: &super::SetRulesRequestPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_set_rules_request_page_at(v, depth)
     }
 
     pub fn decode_permission_key_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PermissionKey, usize), super::Refusal> {

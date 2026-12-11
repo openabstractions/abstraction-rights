@@ -2,6 +2,7 @@ package authorization
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	cas "github.com/openabstractions/abstraction-cas/go"
@@ -537,14 +538,162 @@ func TestOperatorPolicyPageKeepsItsLegacyCatalogueWhenSeedGrows(t *testing.T) {
 	_, current, operator, _ := liveOperator(t, upgraded, func(context.Context, *identity.Peer) error { return nil })
 	page, err := operator.ListPolicyContext(t.Context(), "", 64)
 	if err != nil || page.Outcome != wire.PolicyPageOutcomePage || !page.Complete || len(page.Catalog) != 64 ||
-		!slices.Contains(page.Catalog, oldSeed) || !slices.Contains(page.Catalog, newSeed) || slices.Contains(page.Catalog, hidden) {
+		!slices.Contains(page.Catalog, oldSeed) || !slices.Contains(page.Catalog, newSeed) || !slices.Contains(page.Catalog, hidden) {
 		t.Fatalf("legacy client could not read the bounded catalogue: %+v (%v)", page, err)
 	}
-	if len(page.Rules) != 1 || page.Rules[0].Action != newSeed || !page.Rules[0].Permit {
-		t.Fatalf("legacy rules did not match their page catalogue: %+v", page.Rules)
+	if len(page.Rules) != 2 {
+		t.Fatalf("the page did not carry every rule: %+v", page.Rules)
 	}
 	got, err := current.DecideContext(t.Context(), hidden, "account")
 	if err != nil || got.Outcome != wire.DecisionOutcomeDenied {
 		t.Fatalf("the omitted Block no longer decides: %+v (%v)", got, err)
 	}
+}
+
+func TestOperatorPolicyWalkCarriesEveryRuleOfAHundredAppActions(t *testing.T) {
+	const seed = "example/seed"
+	const installation = "example/installation"
+	path := filepath.Join(t.TempDir(), "policy.json")
+	policy, err := rights.LoadDecisionPolicy(path, []string{seed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if accepted, refused := policy.ConfigureInstallationActions([]string{installation}); len(accepted) != 1 || len(refused) != 0 {
+		t.Fatalf("reserve the installation action: %v, %v", accepted, refused)
+	}
+	if err := policy.RegisterAction(installation); err != nil {
+		t.Fatal(err)
+	}
+	actions := make([]string, 100)
+	for i := range actions {
+		actions[i] = fmt.Sprintf("example/app%03d", i)
+	}
+	if err := policy.RegisterActions(actions); err != nil {
+		t.Fatal(err)
+	}
+	subject := nativeSubject(t)
+	for _, action := range actions {
+		if err := policy.Set(subject, action, "account", true); err != nil {
+			t.Fatal(action, err)
+		}
+	}
+	// A later installation action is reserved on a policy that already holds
+	// the hundred app actions.
+	const later = "example/later"
+	if accepted, refused := policy.ConfigureInstallationActions([]string{installation, later}); len(accepted) != 2 || len(refused) != 0 {
+		t.Fatalf("reserve a later installation action: %v, %v", accepted, refused)
+	}
+	if err := policy.RegisterAction(later); err != nil {
+		t.Fatalf("register the later installation action: %v", err)
+	}
+	if err := policy.Set(subject, later, "account", true); err != nil {
+		t.Fatal(err)
+	}
+	_, _, operator, _ := liveOperator(t, policy, func(context.Context, *identity.Peer) error { return nil })
+	seen := map[string]bool{}
+	cursor := ""
+	for pages := 0; pages < 10; pages++ {
+		// ListPolicyContext applies the published client's own page checks.
+		page, err := operator.ListPolicyContext(t.Context(), cursor, 64)
+		if err != nil || page.Outcome != wire.PolicyPageOutcomePage {
+			t.Fatalf("page %d: %+v (%v)", pages, page, err)
+		}
+		// A page names its rules' actions first, then the seed and the
+		// installation actions as places remain.
+		if len(page.Catalog) < rights.MaxDecisionActions && (!slices.Contains(page.Catalog, seed) || !slices.Contains(page.Catalog, installation)) {
+			t.Fatalf("page %d left out the seed or the installation action: %v", pages, page.Catalog)
+		}
+		for _, rule := range page.Rules {
+			seen[rule.Action] = true
+		}
+		if page.Complete {
+			if !slices.Contains(page.Catalog, seed) || !slices.Contains(page.Catalog, installation) {
+				t.Fatalf("the last page left out the seed or the installation action: %v", page.Catalog)
+			}
+			for _, action := range append(actions, later) {
+				if !seen[action] {
+					t.Fatalf("the walk left out the rule of %s", action)
+				}
+			}
+			return
+		}
+		cursor = page.Next
+	}
+	t.Fatal("the walk did not finish")
+}
+
+// Pages with 64 action names of 128 bytes, at the last byte of the 256 KiB
+// reply, pass the published client's page checks.
+func TestOperatorPolicyFullestPagePassesThePublishedClientCheck(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "policy.json")
+	policy, err := rights.LoadDecisionPolicy(path, []string{"example/seed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actions := make([]string, rights.MaxDecisionActions)
+	for i := range actions {
+		owner := fmt.Sprintf("o%02d%s", i, strings.Repeat("w", 61))
+		actions[i] = owner + "/" + strings.Repeat("n", 63)
+	}
+	if err := policy.RegisterActions(actions); err != nil {
+		t.Fatal(err)
+	}
+	native := nativeSubject(t)
+	program := filepath.Dir(native.Program)
+	for len(program) < 2000 {
+		program = filepath.Join(program, strings.Repeat("p", 100))
+	}
+	subject := wire.Subject{Account: native.Account, Program: program}
+	for _, action := range actions {
+		if err := policy.Set(subject, action, "r", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Room left on a page of these 64 rules: the reply bound less the
+	// envelope, every rule's cost and a catalogue of 64 names of 128 bytes
+	// counted one byte short of its encoding, the server's earlier reserve.
+	snapshot, err := policy.OperatorSnapshot()
+	if err != nil || len(snapshot.Rules) != len(actions) {
+		t.Fatalf("snapshot: %d rules, %v", len(snapshot.Rules), err)
+	}
+	left := 256<<10 - 2048 - rights.MaxDecisionActions*(128+3+32)
+	for _, rule := range snapshot.Rules {
+		data, _ := json.Marshal(rule)
+		left -= len(data) + 1024
+	}
+	if left < 0 || left > len(actions)*1023 {
+		t.Fatalf("the fixture cannot fill the page: %d bytes left", left)
+	}
+	// Longer resources take the rest, to the last byte.
+	for _, rule := range snapshot.Rules {
+		grow := min(left, 1023)
+		if grow == 0 {
+			break
+		}
+		if err := policy.Revoke(rule.Subject, rule.Action, rule.Resource); err != nil {
+			t.Fatal(err)
+		}
+		if err := policy.Set(subject, rule.Action, strings.Repeat("r", 1+grow), true); err != nil {
+			t.Fatal(err)
+		}
+		left -= grow
+	}
+	_, _, operator, _ := liveOperator(t, policy, func(context.Context, *identity.Peer) error { return nil })
+	// ListPolicyContext applies the published client's own page checks.
+	seen, cursor := 0, ""
+	for pages := 0; pages < 3; pages++ {
+		page, err := operator.ListPolicyContext(t.Context(), cursor, 64)
+		if err != nil || page.Outcome != wire.PolicyPageOutcomePage {
+			t.Fatalf("page %d did not pass the published client: %+v, %v", pages, page.Outcome, err)
+		}
+		seen += len(page.Rules)
+		if page.Complete {
+			if seen != len(actions) {
+				t.Fatalf("the walk carried %d of %d rules", seen, len(actions))
+			}
+			return
+		}
+		cursor = page.Next
+	}
+	t.Fatal("the walk did not finish")
 }

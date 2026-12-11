@@ -154,3 +154,7 @@ const ServiceErrorCodeWrongMode = wire.ServiceErrorCodeWrongMode
 const ServiceErrorCodeInternal = wire.ServiceErrorCodeInternal
 
 func ServiceErrorCodeValues() []ServiceErrorCode { return wire.ServiceErrorCodeValues() }
+
+type SetRulesChange = wire.SetRulesChange
+type SetRulesRequest = wire.SetRulesRequest
+type SetRulesRequestPage = wire.SetRulesRequestPage

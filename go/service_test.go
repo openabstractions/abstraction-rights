@@ -119,7 +119,10 @@ func start(t *testing.T) harness {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	admin, _ := os.ReadFile(filepath.Join(dir, "admin.secret"))
+	if _, err := os.Stat(filepath.Join(dir, "admin.secret")); !os.IsNotExist(err) {
+		t.Fatalf("the service wrote its admin secret to disk: %v", err)
+	}
+	admin := s.AdminSecret()
 	return harness{s: s, app: &Client{Endpoint: at}, tool: &Client{Endpoint: at, Admin: string(admin)}, person: who}
 }
 

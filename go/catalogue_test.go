@@ -183,16 +183,32 @@ func TestCatalogueRegistrationConflictRetirementAndBounds(t *testing.T) {
 		t.Fatal(r, err)
 	}
 	*now = now.Add(time.Minute)
-	for i := 1; i < MaxDecisionActions; i++ {
-		if err = p.RegisterAction(fmt.Sprintf("bulk/a%02d", i)); err != nil {
-			t.Fatal(i, err)
+	// The catalogue is bounded by the file's bytes: registrations go on past
+	// any count until the next one would take the file past MaxDecisionBytes.
+	name := strings.Repeat("n", 40)
+	registered := 0
+	for batch := 0; ; batch++ {
+		actions := make([]string, 2000)
+		for i := range actions {
+			actions[i] = fmt.Sprintf("bulk/%s%03d-%04d", name, batch, i)
 		}
+		err = p.RegisterActions(actions)
+		if errors.Is(err, ErrCatalogueFull) {
+			break
+		}
+		if err != nil {
+			t.Fatal(batch, err)
+		}
+		registered += len(actions)
 	}
-	if err = p.RegisterAction("bulk/over"); err != ErrCatalogueFull {
-		t.Fatal("catalogue bound", err)
+	if registered < 2*MaxDecisionActions {
+		t.Fatalf("the store took only %d whole batches of actions", registered)
+	}
+	if !strings.Contains(ErrCatalogueFull.Error(), "store is full (4 MiB)") {
+		t.Fatalf("the refusal does not name the store: %v", ErrCatalogueFull)
 	}
 	full, _ := p.OperatorSnapshot()
-	if r, err := p.EditAction(full.Revision, "bulk/over", true, operator, allow); err != nil || r.Outcome != wire.ActionEditOutcomeExhausted || r.Revision != "" {
+	if r, err := p.EditAction(full.Revision, "bulk/"+name+"over", true, operator, allow); err != nil || r.Outcome != wire.ActionEditOutcomeExhausted || r.Revision != "" {
 		t.Fatal(r, err)
 	}
 }

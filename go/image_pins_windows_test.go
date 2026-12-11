@@ -440,7 +440,7 @@ func TestPinChangedBetweenCheckAndEditEndsWithoutChange(t *testing.T) {
 					t.Fatal("no pin before the edit")
 				}
 				changed.Account, changed.Program, changed.At = current.Account, current.Program, stamp(time.Now())
-				if !f.policy.saveImagePin(context.Background(), path, programImage{digest: changed.Image, size: changed.Size}, true, true, current) {
+				if !f.policy.saveImagePin(context.Background(), path, programImage{digest: changed.Image, size: changed.Size}, true, true, current, f.policy.changeContext) {
 					t.Fatal("the intervening pin was not saved")
 				}
 			})
@@ -490,7 +490,7 @@ func TestPinChangedBetweenCheckAndEditEndsWithoutChange(t *testing.T) {
 					t.Fatal("no pin before the settlement")
 				}
 				changed.Account, changed.Program, changed.At = current.Account, current.Program, stamp(time.Now())
-				if !f.policy.saveImagePin(context.Background(), path, programImage{digest: changed.Image, size: changed.Size}, true, true, current) {
+				if !f.policy.saveImagePin(context.Background(), path, programImage{digest: changed.Image, size: changed.Size}, true, true, current, f.policy.changeContext) {
 					t.Fatal("the intervening pin was not saved")
 				}
 			})

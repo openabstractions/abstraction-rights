@@ -157,7 +157,7 @@ func (r *operatorReceiver) ListPolicy(cursor string, limit int64) (wire.PolicyPa
 	if limit < 1 || limit > 64 || len(cursor) > 256 || !utf8.ValidString(cursor) {
 		return policyPageRefusal(wire.PolicyPageOutcomeInvalid), nil
 	}
-	snapshot, err := r.host.policy.OperatorPageSnapshot()
+	snapshot, err := r.host.policy.OperatorSnapshot()
 	if err != nil {
 		return policyPageRefusal(wire.PolicyPageOutcomeUnavailable), nil
 	}
@@ -174,15 +174,10 @@ func (r *operatorReceiver) ListPolicy(cursor string, limit int64) (wire.PolicyPa
 		}
 		offset = n
 	}
-	catalog, err := json.Marshal(snapshot.Catalog)
-	if err != nil {
-		return policyPageRefusal(wire.PolicyPageOutcomeUnavailable), nil
-	}
-	used := 2048 + len(catalog) + 32*len(snapshot.Catalog)
-	if used > 256<<10 {
-		return policyPageRefusal(wire.PolicyPageOutcomeUnavailable), nil
-	}
-	page := wire.PolicyPage{Outcome: wire.PolicyPageOutcomePage, Revision: snapshot.Revision, Catalog: snapshot.Catalog, Rules: []wire.PolicyRule{}}
+	// The page's catalogue is chosen after its rules; its room is held first,
+	// at most MaxDecisionActions names of 128 bytes.
+	used := 2048 + 1 + rights.MaxDecisionActions*(128+3+32)
+	page := wire.PolicyPage{Outcome: wire.PolicyPageOutcomePage, Revision: snapshot.Revision, Rules: []wire.PolicyRule{}}
 	for offset < len(snapshot.Rules) && int64(len(page.Rules)) < limit {
 		rule := snapshot.Rules[offset]
 		data, e := json.Marshal(rule)
@@ -197,6 +192,7 @@ func (r *operatorReceiver) ListPolicy(cursor string, limit int64) (wire.PolicyPa
 		page.Rules = append(page.Rules, rule)
 		offset++
 	}
+	page.Catalog = r.host.policy.OperatorPageCatalogue(snapshot.Catalog, page.Rules)
 	page.Complete = offset == len(snapshot.Rules)
 	if !page.Complete {
 		binding.Payload = strconv.Itoa(offset)

@@ -340,7 +340,7 @@ func (p *DecisionPolicy) imagePinMoved(ctx context.Context, s wire.Subject) bool
 		if !ok || observed.unavailable {
 			return true
 		}
-		p.saveImagePin(ctx, s, observed.image, observed.unsigned, false, imagePin{})
+		p.saveImagePin(ctx, s, observed.image, observed.unsigned, false, imagePin{}, p.saveDecidedChange)
 		return false
 	}
 	observed, ok := p.observation(peer, s.Program)
@@ -368,7 +368,7 @@ func (p *DecisionPolicy) imagePinMoved(ctx context.Context, s wire.Subject) bool
 	if imagePinBeforeEdit != nil {
 		imagePinBeforeEdit()
 	}
-	return !p.saveImagePin(ctx, s, observed.image, observed.unsigned, true, pin)
+	return !p.saveImagePin(ctx, s, observed.image, observed.unsigned, true, pin, p.saveDecidedChange)
 }
 
 // imagePinBeforeEdit, when set by a test, runs between the pin check and the
@@ -437,14 +437,17 @@ func startedBeforePin(peer *identity.Peer, pin imagePin) bool {
 // the pin of an unsigned program's first connected image, and for a pinned
 // path it moves the pin only when continues accepts the new image, keeping
 // every permit and Block. A pinned path that asks or is denied is left to
-// ResolveChangedProgram; this function never removes permits.
-func (p *DecisionPolicy) saveImagePin(ctx context.Context, s wire.Subject, image programImage, unsigned, continues bool, judged imagePin) bool {
+// ResolveChangedProgram; this function never removes permits. save is the
+// edit's way to the state: a decision's own save reports its change apart
+// from the decision (saveDecidedChange).
+func (p *DecisionPolicy) saveImagePin(ctx context.Context, s wire.Subject, image programImage, unsigned, continues bool, judged imagePin,
+	save func(context.Context, func([]byte) ([]byte, error)) error) bool {
 	if p.guardsDeferredChange(ctx) {
 		return false
 	}
 	at := stamp(p.now())
 	var repinned, stale, aborted bool
-	err := p.changeContext(withAuditCause(ctx, AuditCauseImage), func(data []byte) ([]byte, error) {
+	err := save(withAuditCause(ctx, AuditCauseImage), func(data []byte) ([]byte, error) {
 		repinned, stale, aborted = false, false, false
 		f, err := p.decodeDecision(data)
 		if err != nil {
@@ -678,7 +681,7 @@ func (p *DecisionPolicy) MoveProgramImage(ctx context.Context, path wire.Subject
 	if imagePinBeforeEdit != nil {
 		imagePinBeforeEdit()
 	}
-	return p.saveImagePin(ctx, path, observed.image, observed.unsigned, true, pin), nil
+	return p.saveImagePin(ctx, path, observed.image, observed.unsigned, true, pin, p.saveDecidedChange), nil
 }
 
 // unloggedReadKey marks a read whose failure the same check reads and logs

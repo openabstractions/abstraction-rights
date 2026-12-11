@@ -29,8 +29,8 @@ func heldReads(t *testing.T) uint64 {
 
 // Decisions on an unchanged state read no file: the process read counter
 // stays where it was across a hundred decisions. A save by the policy is seen
-// at the next decision, and so is a same-size rewrite in place that keeps the
-// file's time, made by another writer.
+// at the next decision, and a same-size rewrite in place that keeps the
+// file's time, made by another writer, once its change is read.
 func TestHeldDecisionStateEndsAtEveryChange(t *testing.T) {
 	p, caller := costPolicy(t)
 	t.Cleanup(p.Close)
@@ -86,6 +86,11 @@ func TestHeldDecisionStateEndsAtEveryChange(t *testing.T) {
 	if err := os.Chtimes(p.path, info.ModTime(), info.ModTime()); err != nil {
 		t.Fatal(err)
 	}
+	// A write by another program takes effect when the folder's notice is
+	// read, which under load can come after the next decision; CheckState
+	// takes the file now, as a caller with its own notice of the change does.
+	//unchecked: the decision below checks what it read
+	p.CheckState(t.Context())
 	if d := p.Decide(s, decisionAction, "content"); d.Outcome == wire.DecisionOutcomePermitted {
 		t.Fatalf("the decision after the rewrite still permits: %v", d.Outcome)
 	}

@@ -925,16 +925,18 @@ struct PolicyRule {
 };
 
 // Latest-policy enumeration: 1..64 requested rules and at most 256 KiB encoded
-// reply, including catalogue, cursor and indentation. Catalogue is the
-// configured seed plus registered actions, sorted, bounded to 64 actions of 128
-// bytes. Rules are every retained rule, including expired rules the next write
-// removes; ReadRule reports expiry and provenance. Page carries the exact
-// durable content revision. A noncomplete page has a nonempty next cursor.
-// Refusals have empty revision/catalog/rules/next and complete=false. Cursors
-// are at most 256 UTF-8 bytes, bind receiving account/program and host
-// epoch/revision, and return gap after change/restart/scope mismatch. Restart
-// from empty cursor. No immutable multipage snapshot or historical change
-// replay is promised.
+// reply, including catalogue, cursor and indentation. Catalog names the actions
+// of this page: every action its rules name, then the seed and installation
+// actions, then other registered actions by name, sorted, at most 64 names of
+// 128 bytes. Pages together carry every rule. Read the whole catalogue with
+// ListActionDescriptions. Rules are every retained rule, including expired
+// rules the next write removes; ReadRule reports expiry and provenance. Page
+// carries the exact durable content revision. A noncomplete page has a nonempty
+// next cursor. Refusals have empty revision/catalog/rules/next and
+// complete=false. Cursors are at most 256 UTF-8 bytes, bind receiving
+// account/program and host epoch/revision, and return gap after
+// change/restart/scope mismatch. Restart from empty cursor. No immutable
+// multipage snapshot or historical change replay is promised.
 struct PolicyPage {
     PolicyPageOutcome outcome{};
     std::string revision;
@@ -1230,6 +1232,35 @@ struct ChangeRequestState {
 struct ChangeRequestPage {
     PolicyPageOutcome outcome{};
     std::vector<ChangeRequestState> requests;
+};
+
+// Several permits for one app that the person allows with one answer
+// (RIGHTS-O17). rules holds 1..64 permits for one subject, each with its own
+// action and resource; ttl_ms and why apply to all of them with SetRuleFor's
+// bounds. An empty expected_revision applies at the revision current when the
+// change is applied; a nonempty one conflicts when the policy changed. Allow
+// writes all of them in one edit or none.
+struct SetRulesChange {
+    std::string expected_revision;
+    std::vector<PolicyRule> rules;
+    std::int64_t ttl_ms = 0;
+    std::string why;
+};
+
+// One set request as the service holds it. state is the request's outcome, id,
+// revision, expiry and exemption, with state.change absent; change is the set
+// the person was asked about. unknown, invalid, forbidden and unavailable carry
+// no change.
+struct SetRulesRequest {
+    ChangeRequestState state;
+    std::optional<SetRulesChange> change;
+};
+
+// The set requests this operator program made that the service still holds,
+// newest first, at most 64. Refusals carry none.
+struct SetRulesRequestPage {
+    PolicyPageOutcome outcome{};
+    std::vector<SetRulesRequest> requests;
 };
 
 struct PermissionKey {
@@ -1785,6 +1816,14 @@ struct OAAuthorizationOperatorObserveChangeRequestArguments {
 struct OAAuthorizationOperatorListChangeRequestsArguments {
 };
 
+struct OAAuthorizationOperatorRequestSetRulesArguments {
+    SetRulesChange change;
+    std::int64_t wait_ms = 0;
+};
+
+struct OAAuthorizationOperatorListSetRulesRequestsArguments {
+};
+
 struct OAAuthorizationOperatorSetDefaultArguments {
     std::string expected_revision;
     std::string name;
@@ -1980,6 +2019,14 @@ struct OAAuthorizationOperatorListChangeRequestsResult {
     ChangeRequestPage value;
 };
 
+struct OAAuthorizationOperatorRequestSetRulesResult {
+    SetRulesRequest value;
+};
+
+struct OAAuthorizationOperatorListSetRulesRequestsResult {
+    SetRulesRequestPage value;
+};
+
 struct OAAuthorizationOperatorSetDefaultResult {
     DefaultEdit value;
 };
@@ -2069,6 +2116,9 @@ inline void enc_decision_explanation(std::string&, const DecisionExplanation&, i
 inline void enc_policy_change(std::string&, const PolicyChange&, int);
 inline void enc_change_request_state(std::string&, const ChangeRequestState&, int);
 inline void enc_change_request_page(std::string&, const ChangeRequestPage&, int);
+inline void enc_set_rules_change(std::string&, const SetRulesChange&, int);
+inline void enc_set_rules_request(std::string&, const SetRulesRequest&, int);
+inline void enc_set_rules_request_page(std::string&, const SetRulesRequestPage&, int);
 inline void enc_permission_key(std::string&, const PermissionKey&, int);
 inline void enc_resource_selector(std::string&, const ResourceSelector&, int);
 inline void enc_permission_selection(std::string&, const PermissionSelection&, int);
@@ -2119,6 +2169,8 @@ inline void enc_oa_authorization_operator_list_defaults_arguments(std::string&, 
 inline void enc_oa_authorization_operator_request_change_arguments(std::string&, const OAAuthorizationOperatorRequestChangeArguments&, int);
 inline void enc_oa_authorization_operator_observe_change_request_arguments(std::string&, const OAAuthorizationOperatorObserveChangeRequestArguments&, int);
 inline void enc_oa_authorization_operator_list_change_requests_arguments(std::string&, const OAAuthorizationOperatorListChangeRequestsArguments&, int);
+inline void enc_oa_authorization_operator_request_set_rules_arguments(std::string&, const OAAuthorizationOperatorRequestSetRulesArguments&, int);
+inline void enc_oa_authorization_operator_list_set_rules_requests_arguments(std::string&, const OAAuthorizationOperatorListSetRulesRequestsArguments&, int);
 inline void enc_oa_authorization_operator_set_default_arguments(std::string&, const OAAuthorizationOperatorSetDefaultArguments&, int);
 inline void enc_oa_selector_authorization_list_permission_definitions_arguments(std::string&, const OASelectorAuthorizationListPermissionDefinitionsArguments&, int);
 inline void enc_oa_selector_authorization_list_permission_bundles_arguments(std::string&, const OASelectorAuthorizationListPermissionBundlesArguments&, int);
@@ -2160,6 +2212,8 @@ inline void enc_oa_authorization_operator_list_defaults_result(std::string&, con
 inline void enc_oa_authorization_operator_request_change_result(std::string&, const OAAuthorizationOperatorRequestChangeResult&, int);
 inline void enc_oa_authorization_operator_observe_change_request_result(std::string&, const OAAuthorizationOperatorObserveChangeRequestResult&, int);
 inline void enc_oa_authorization_operator_list_change_requests_result(std::string&, const OAAuthorizationOperatorListChangeRequestsResult&, int);
+inline void enc_oa_authorization_operator_request_set_rules_result(std::string&, const OAAuthorizationOperatorRequestSetRulesResult&, int);
+inline void enc_oa_authorization_operator_list_set_rules_requests_result(std::string&, const OAAuthorizationOperatorListSetRulesRequestsResult&, int);
 inline void enc_oa_authorization_operator_set_default_result(std::string&, const OAAuthorizationOperatorSetDefaultResult&, int);
 inline void enc_oa_selector_authorization_list_permission_definitions_result(std::string&, const OASelectorAuthorizationListPermissionDefinitionsResult&, int);
 inline void enc_oa_selector_authorization_list_permission_bundles_result(std::string&, const OASelectorAuthorizationListPermissionBundlesResult&, int);
@@ -3350,6 +3404,86 @@ inline void enc_change_request_page(std::string& out, const ChangeRequestPage& v
     esc(out, "requests");
     out += ": ";
     enc_list<ChangeRequestState>(out, v.requests, depth + 1, enc_change_request_state);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_set_rules_change(std::string& out, const SetRulesChange& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.expected_revision.size()); n > 128ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.expected_revision.size(); ++i) { const auto c = static_cast<unsigned char>(v.expected_revision[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.expected_revision.size() && static_cast<unsigned char>(v.expected_revision[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (const auto n = static_cast<std::uint64_t>(v.rules.size()); n < 1ULL || n > 64ULL) throw Refusal("bad_value",0);
+    if (v.ttl_ms < 0LL || v.ttl_ms > 31536000000LL) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.why.size()); n > 256ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.why.size(); ++i) { const auto c = static_cast<unsigned char>(v.why[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.why.size() && static_cast<unsigned char>(v.why[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "expected_revision");
+    out += ": ";
+    esc(out, v.expected_revision);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "rules");
+    out += ": ";
+    enc_list<PolicyRule>(out, v.rules, depth + 1, enc_policy_rule);
+    if (v.ttl_ms != 0) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "ttl_ms");
+        out += ": ";
+        num(out, v.ttl_ms);
+    }
+    if (!v.why.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "why");
+        out += ": ";
+        esc(out, v.why);
+    }
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_set_rules_request(std::string& out, const SetRulesRequest& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "state");
+    out += ": ";
+    enc_change_request_state(out, v.state, depth + 1);
+    if (v.change.has_value()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "change");
+        out += ": ";
+        enc_set_rules_change(out, *v.change, depth + 1);
+    }
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_set_rules_request_page(std::string& out, const SetRulesRequestPage& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.requests.size()); n > 64ULL) throw Refusal("bad_value",0);
+    if (wire_name(v.outcome).empty()) throw Refusal("bad_enum", 0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out += ": ";
+    esc(out, std::string(wire_name(v.outcome)));
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "requests");
+    out += ": ";
+    enc_list<SetRulesRequest>(out, v.requests, depth + 1, enc_set_rules_request);
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -4799,6 +4933,32 @@ inline void enc_oa_authorization_operator_list_change_requests_arguments(std::st
     out += '}';
 }
 
+inline void enc_oa_authorization_operator_request_set_rules_arguments(std::string& out, const OAAuthorizationOperatorRequestSetRulesArguments& v, int depth) {
+    if (v.wait_ms < 0LL || v.wait_ms > 30000LL) throw Refusal("bad_value",0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "change");
+    out += ": ";
+    enc_set_rules_change(out, v.change, depth + 1);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "wait_ms");
+    out += ": ";
+    num(out, v.wait_ms);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_authorization_operator_list_set_rules_requests_arguments(std::string& out, const OAAuthorizationOperatorListSetRulesRequestsArguments& v, int depth) {
+    (void)v;
+    (void)depth;
+    out += '{';
+    out += '}';
+}
+
 inline void enc_oa_authorization_operator_set_default_arguments(std::string& out, const OAAuthorizationOperatorSetDefaultArguments& v, int depth) {
     out += '{';
     out += '\n';
@@ -5479,6 +5639,30 @@ inline void enc_oa_authorization_operator_list_change_requests_result(std::strin
     out += '}';
 }
 
+inline void enc_oa_authorization_operator_request_set_rules_result(std::string& out, const OAAuthorizationOperatorRequestSetRulesResult& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "value");
+    out += ": ";
+    enc_set_rules_request(out, v.value, depth + 1);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_authorization_operator_list_set_rules_requests_result(std::string& out, const OAAuthorizationOperatorListSetRulesRequestsResult& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "value");
+    out += ": ";
+    enc_set_rules_request_page(out, v.value, depth + 1);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
 inline void enc_oa_authorization_operator_set_default_result(std::string& out, const OAAuthorizationOperatorSetDefaultResult& v, int depth) {
     out += '{';
     out += '\n';
@@ -6138,6 +6322,9 @@ inline DecisionExplanation decode_decision_explanation(Reader& r);
 inline PolicyChange decode_policy_change(Reader& r);
 inline ChangeRequestState decode_change_request_state(Reader& r);
 inline ChangeRequestPage decode_change_request_page(Reader& r);
+inline SetRulesChange decode_set_rules_change(Reader& r);
+inline SetRulesRequest decode_set_rules_request(Reader& r);
+inline SetRulesRequestPage decode_set_rules_request_page(Reader& r);
 inline PermissionKey decode_permission_key(Reader& r);
 inline ResourceSelector decode_resource_selector(Reader& r);
 inline PermissionSelection decode_permission_selection(Reader& r);
@@ -6188,6 +6375,8 @@ inline OAAuthorizationOperatorListDefaultsArguments decode_oa_authorization_oper
 inline OAAuthorizationOperatorRequestChangeArguments decode_oa_authorization_operator_request_change_arguments(Reader& r);
 inline OAAuthorizationOperatorObserveChangeRequestArguments decode_oa_authorization_operator_observe_change_request_arguments(Reader& r);
 inline OAAuthorizationOperatorListChangeRequestsArguments decode_oa_authorization_operator_list_change_requests_arguments(Reader& r);
+inline OAAuthorizationOperatorRequestSetRulesArguments decode_oa_authorization_operator_request_set_rules_arguments(Reader& r);
+inline OAAuthorizationOperatorListSetRulesRequestsArguments decode_oa_authorization_operator_list_set_rules_requests_arguments(Reader& r);
 inline OAAuthorizationOperatorSetDefaultArguments decode_oa_authorization_operator_set_default_arguments(Reader& r);
 inline OASelectorAuthorizationListPermissionDefinitionsArguments decode_oa_selector_authorization_list_permission_definitions_arguments(Reader& r);
 inline OASelectorAuthorizationListPermissionBundlesArguments decode_oa_selector_authorization_list_permission_bundles_arguments(Reader& r);
@@ -6229,6 +6418,8 @@ inline OAAuthorizationOperatorListDefaultsResult decode_oa_authorization_operato
 inline OAAuthorizationOperatorRequestChangeResult decode_oa_authorization_operator_request_change_result(Reader& r);
 inline OAAuthorizationOperatorObserveChangeRequestResult decode_oa_authorization_operator_observe_change_request_result(Reader& r);
 inline OAAuthorizationOperatorListChangeRequestsResult decode_oa_authorization_operator_list_change_requests_result(Reader& r);
+inline OAAuthorizationOperatorRequestSetRulesResult decode_oa_authorization_operator_request_set_rules_result(Reader& r);
+inline OAAuthorizationOperatorListSetRulesRequestsResult decode_oa_authorization_operator_list_set_rules_requests_result(Reader& r);
 inline OAAuthorizationOperatorSetDefaultResult decode_oa_authorization_operator_set_default_result(Reader& r);
 inline OASelectorAuthorizationListPermissionDefinitionsResult decode_oa_selector_authorization_list_permission_definitions_result(Reader& r);
 inline OASelectorAuthorizationListPermissionBundlesResult decode_oa_selector_authorization_list_permission_bundles_result(Reader& r);
@@ -7877,6 +8068,144 @@ inline ChangeRequestPage decode_change_request_page(Reader& r) {
                 if (seen & 2u) r.refuse("duplicate_field");
                 seen |= 2u;
                 v.requests = decode_list<ChangeRequestState>(r, decode_change_request_state);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 3u) != 3u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.requests.size()); n > 64ULL) r.refuse("bad_value");
+    if (wire_outcome) {
+        const auto parsed = parse_policy_page_outcome(*wire_outcome);
+        if (!parsed) r.refuse("bad_enum");
+        v.outcome = *parsed;
+    }
+    return v;
+}
+
+inline SetRulesChange decode_set_rules_change(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    SetRulesChange v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "expected_revision") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.expected_revision = r.str();
+            } else if (key == "rules") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.rules = decode_list<PolicyRule>(r, decode_policy_rule);
+            } else if (key == "ttl_ms") {
+                if (seen & 4u) r.refuse("duplicate_field");
+                seen |= 4u;
+                v.ttl_ms = r.integer(INT64_MIN, INT64_MAX);
+            } else if (key == "why") {
+                if (seen & 8u) r.refuse("duplicate_field");
+                seen |= 8u;
+                v.why = r.str();
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 3u) != 3u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.expected_revision.size()); n > 128ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.expected_revision.size(); ++i) { const auto c = static_cast<unsigned char>(v.expected_revision[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.expected_revision.size() && static_cast<unsigned char>(v.expected_revision[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (const auto n = static_cast<std::uint64_t>(v.rules.size()); n < 1ULL || n > 64ULL) r.refuse("bad_value");
+    if (v.ttl_ms < 0LL || v.ttl_ms > 31536000000LL) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.why.size()); n > 256ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.why.size(); ++i) { const auto c = static_cast<unsigned char>(v.why[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.why.size() && static_cast<unsigned char>(v.why[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    return v;
+}
+
+inline SetRulesRequest decode_set_rules_request(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    SetRulesRequest v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "state") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.state = decode_change_request_state(r);
+            } else if (key == "change") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.change = decode_set_rules_change(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
+inline SetRulesRequestPage decode_set_rules_request_page(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    SetRulesRequestPage v;
+    std::optional<std::string> wire_outcome;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "outcome") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                wire_outcome = r.str();
+            } else if (key == "requests") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.requests = decode_list<SetRulesRequest>(r, decode_set_rules_request);
             } else {
                 r.refuse("unknown_field");
             }
@@ -10301,6 +10630,76 @@ inline OAAuthorizationOperatorListChangeRequestsArguments decode_oa_authorizatio
     return v;
 }
 
+inline OAAuthorizationOperatorRequestSetRulesArguments decode_oa_authorization_operator_request_set_rules_arguments(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAAuthorizationOperatorRequestSetRulesArguments v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "change") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.change = decode_set_rules_change(r);
+            } else if (key == "wait_ms") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.wait_ms = r.integer(INT64_MIN, INT64_MAX);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 3u) != 3u) r.refuse("missing_field");
+    if (v.wait_ms < 0LL || v.wait_ms > 30000LL) r.refuse("bad_value");
+    return v;
+}
+
+inline OAAuthorizationOperatorListSetRulesRequestsArguments decode_oa_authorization_operator_list_set_rules_requests_arguments(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAAuthorizationOperatorListSetRulesRequestsArguments v;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (false) {
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    return v;
+}
+
 inline OAAuthorizationOperatorSetDefaultArguments decode_oa_authorization_operator_set_default_arguments(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
     r.enter();
@@ -11860,6 +12259,76 @@ inline OAAuthorizationOperatorListChangeRequestsResult decode_oa_authorization_o
     return v;
 }
 
+inline OAAuthorizationOperatorRequestSetRulesResult decode_oa_authorization_operator_request_set_rules_result(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAAuthorizationOperatorRequestSetRulesResult v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "value") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.value = decode_set_rules_request(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
+inline OAAuthorizationOperatorListSetRulesRequestsResult decode_oa_authorization_operator_list_set_rules_requests_result(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAAuthorizationOperatorListSetRulesRequestsResult v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "value") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.value = decode_set_rules_request_page(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
 inline OAAuthorizationOperatorSetDefaultResult decode_oa_authorization_operator_set_default_result(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
     r.enter();
@@ -12881,6 +13350,51 @@ template <> inline ChangeRequestPage from_json<ChangeRequestPage>(std::string_vi
     return v;
 }
 
+inline std::string to_json(const SetRulesChange& v) {
+    std::string out;
+    detail::enc_set_rules_change(out, v, 0);
+    return out;
+}
+
+template <> inline SetRulesChange from_json<SetRulesChange>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    SetRulesChange v = detail::decode_set_rules_change(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
+inline std::string to_json(const SetRulesRequest& v) {
+    std::string out;
+    detail::enc_set_rules_request(out, v, 0);
+    return out;
+}
+
+template <> inline SetRulesRequest from_json<SetRulesRequest>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    SetRulesRequest v = detail::decode_set_rules_request(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
+inline std::string to_json(const SetRulesRequestPage& v) {
+    std::string out;
+    detail::enc_set_rules_request_page(out, v, 0);
+    return out;
+}
+
+template <> inline SetRulesRequestPage from_json<SetRulesRequestPage>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    SetRulesRequestPage v = detail::decode_set_rules_request_page(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
 inline std::string to_json(const PermissionKey& v) {
     std::string out;
     detail::enc_permission_key(out, v, 0);
@@ -13551,6 +14065,8 @@ virtual DefaultPage list_defaults()=0;
 virtual ChangeRequestState request_change(const PolicyChange& change,const std::int64_t& wait_ms)=0;
 virtual ChangeRequestState observe_change_request(const std::string& id,const std::int64_t& wait_ms)=0;
 virtual ChangeRequestPage list_change_requests()=0;
+virtual SetRulesRequest request_set_rules(const SetRulesChange& change,const std::int64_t& wait_ms)=0;
+virtual SetRulesRequestPage list_set_rules_requests()=0;
 virtual DefaultEdit set_default(const std::string& expected_revision,const std::string& name,const bool& on)=0;
 };
 template<class Transport>struct AuthorizationOperatorClient:AuthorizationOperator{Transport& transport_;explicit AuthorizationOperatorClient(Transport&t):transport_(t){}
@@ -13694,6 +14210,18 @@ detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v
 auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_list_change_requests_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
+SetRulesRequest request_set_rules(const SetRulesChange& change,const std::int64_t& wait_ms)override{detail::OAAuthorizationOperatorRequestSetRulesArguments args;
+args.change=change;
+args.wait_ms=wait_ms;
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v.method="RequestSetRules";detail::enc_oa_authorization_operator_request_set_rules_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_request_set_rules_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+return result.value;
+}
+SetRulesRequestPage list_set_rules_requests()override{detail::OAAuthorizationOperatorListSetRulesRequestsArguments args;
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@1";v.method="ListSetRulesRequests";detail::enc_oa_authorization_operator_list_set_rules_requests_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_authorization_operator_list_set_rules_requests_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+return result.value;
+}
 DefaultEdit set_default(const std::string& expected_revision,const std::string& name,const bool& on)override{detail::OAAuthorizationOperatorSetDefaultArguments args;
 args.expected_revision=expected_revision;
 args.name=name;
@@ -13716,7 +14244,7 @@ struct AuthorizationOperatorDispatcher:FrameWriter,FrameExchanger{AuthorizationO
 template<class H,class=decltype(static_cast<AuthorizationOperator&>(*static_cast<H*>(nullptr)))>explicit AuthorizationOperatorDispatcher(H&h):handler(h),ready_self_(&h),ready_hook_(detail::ready_hook<H>(0)),metadata_hook_(detail::metadata_hook<H>(0)){}
 // This dispatcher's service as abstraction.facade/endpoint@1 Describe lists it.
 DescribedService describe_service()const{DescribedService s{"abstraction.rights/operator@1",true,std::string()};if(ready_hook_){s.ready=ready_hook_(ready_self_,s.why);if(s.ready)s.why.clear();}return s;}
-std::string describe_service_definition_hash()const{return "sha256:81bb5e2ff22a2cae424ae339d0045f4ca2340e151a759d197f03124e9540d7ed";}
+std::string describe_service_definition_hash()const{return "sha256:cac535a29dc12c2dc84e571339baf18dded5a90f1bda3d22692e82d483a13a0f";}
 std::pair<std::vector<std::string>,std::map<std::string,std::string>> describe_service_metadata()const{if(metadata_hook_)return metadata_hook_(ready_self_);return {};}
 void write_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service!="abstraction.rights/operator@1")throw DispatchError("unknown_service");
 if(v.method=="ObservePolicy"){
@@ -13756,6 +14284,10 @@ throw DispatchError("wrong_mode");}
 if(v.method=="ObserveChangeRequest"){
 throw DispatchError("wrong_mode");}
 if(v.method=="ListChangeRequests"){
+throw DispatchError("wrong_mode");}
+if(v.method=="RequestSetRules"){
+throw DispatchError("wrong_mode");}
+if(v.method=="ListSetRulesRequests"){
 throw DispatchError("wrong_mode");}
 if(v.method=="SetDefault"){
 throw DispatchError("wrong_mode");}
@@ -13805,6 +14337,10 @@ if(v.method=="ObserveChangeRequest"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_authorization_operator_observe_change_request_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_observe_change_request(args);return detail::service_reply(v,payload);}
 if(v.method=="ListChangeRequests"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_authorization_operator_list_change_requests_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_list_change_requests(args);return detail::service_reply(v,payload);}
+if(v.method=="RequestSetRules"){
+detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_authorization_operator_request_set_rules_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_request_set_rules(args);return detail::service_reply(v,payload);}
+if(v.method=="ListSetRulesRequests"){
+detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_authorization_operator_list_set_rules_requests_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_list_set_rules_requests(args);return detail::service_reply(v,payload);}
 if(v.method=="SetDefault"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_authorization_operator_set_default_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_set_default(args);return detail::service_reply(v,payload);}
 throw ServiceError("unknown_method","");}catch(const ServiceError&e){return detail::service_reply(v,"",&e);}catch(const Refusal&e){ServiceError error(e.word,"");return detail::service_reply(v,"",&error);}
@@ -14020,6 +14556,29 @@ try{
 detail::OAAuthorizationOperatorListChangeRequestsResult value;
 value.value=result;
 Raw payload;detail::enc_oa_authorization_operator_list_change_requests_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_authorization_operator_list_change_requests_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
+}catch(...){throw ServiceError("invalid_result","");}
+}
+Raw invoke_request_set_rules(const detail::OAAuthorizationOperatorRequestSetRulesArguments&args){
+SetRulesRequest result{};
+try{
+result=handler.request_set_rules(args.change,args.wait_ms);
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
+try{
+detail::OAAuthorizationOperatorRequestSetRulesResult value;
+value.value=result;
+Raw payload;detail::enc_oa_authorization_operator_request_set_rules_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_authorization_operator_request_set_rules_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
+}catch(...){throw ServiceError("invalid_result","");}
+}
+Raw invoke_list_set_rules_requests(const detail::OAAuthorizationOperatorListSetRulesRequestsArguments&args){
+(void)args;
+SetRulesRequestPage result{};
+try{
+result=handler.list_set_rules_requests();
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
+try{
+detail::OAAuthorizationOperatorListSetRulesRequestsResult value;
+value.value=result;
+Raw payload;detail::enc_oa_authorization_operator_list_set_rules_requests_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_authorization_operator_list_set_rules_requests_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
 }catch(...){throw ServiceError("invalid_result","");}
 }
 Raw invoke_set_default(const detail::OAAuthorizationOperatorSetDefaultArguments&args){
@@ -14634,6 +15193,27 @@ inline std::string encode_change_request_page_at(const ChangeRequestPage& v,int 
 }  // namespace detail
 inline std::string encode_change_request_page(const ChangeRequestPage& v){return detail::encode_change_request_page_at(v,0)+"\n";}
 inline ChangeRequestPage decode_change_request_page(std::string_view in){std::size_t n=0;auto v=detail::decode_change_request_page_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
+
+namespace detail {
+inline SetRulesChange decode_set_rules_change_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_set_rules_change(r);consumed=r.pos;return v;}
+inline std::string encode_set_rules_change_at(const SetRulesChange& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_set_rules_change(out,v,depth);std::size_t n=0;decode_set_rules_change_at(out,depth,64,n);return out;}
+}  // namespace detail
+inline std::string encode_set_rules_change(const SetRulesChange& v){return detail::encode_set_rules_change_at(v,0)+"\n";}
+inline SetRulesChange decode_set_rules_change(std::string_view in){std::size_t n=0;auto v=detail::decode_set_rules_change_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
+
+namespace detail {
+inline SetRulesRequest decode_set_rules_request_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_set_rules_request(r);consumed=r.pos;return v;}
+inline std::string encode_set_rules_request_at(const SetRulesRequest& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_set_rules_request(out,v,depth);std::size_t n=0;decode_set_rules_request_at(out,depth,64,n);return out;}
+}  // namespace detail
+inline std::string encode_set_rules_request(const SetRulesRequest& v){return detail::encode_set_rules_request_at(v,0)+"\n";}
+inline SetRulesRequest decode_set_rules_request(std::string_view in){std::size_t n=0;auto v=detail::decode_set_rules_request_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
+
+namespace detail {
+inline SetRulesRequestPage decode_set_rules_request_page_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_set_rules_request_page(r);consumed=r.pos;return v;}
+inline std::string encode_set_rules_request_page_at(const SetRulesRequestPage& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_set_rules_request_page(out,v,depth);std::size_t n=0;decode_set_rules_request_page_at(out,depth,64,n);return out;}
+}  // namespace detail
+inline std::string encode_set_rules_request_page(const SetRulesRequestPage& v){return detail::encode_set_rules_request_page_at(v,0)+"\n";}
+inline SetRulesRequestPage decode_set_rules_request_page(std::string_view in){std::size_t n=0;auto v=detail::decode_set_rules_request_page_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
 
 namespace detail {
 inline PermissionKey decode_permission_key_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_permission_key(r);consumed=r.pos;return v;}
