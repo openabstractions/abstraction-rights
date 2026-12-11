@@ -178,6 +178,14 @@ type RuleEdit struct {
 	// QuestionID identifies a trusted responder answer's exact effect. It is
 	// private persisted provenance, never a public RuleRecord member.
 	QuestionID string
+	// Family asks that the edit remove the subject's other rules of the
+	// resource's family (DecisionPolicy.ResourceFamily): the person's own
+	// operator edits set it.
+	Family bool
+	// Asker is the image of the program that asked the first-use question
+	// this Allow answers, kept by its record (ObserveAsker). An Allow's edit
+	// pins it; nil pins the image at the path at answer time.
+	Asker *AskerImage
 }
 
 // EditRule compares the expected revision and rechecks trusted authorization
@@ -256,6 +264,14 @@ func (p *DecisionPolicy) RemoveRemoteSubjectContext(ctx context.Context, expecte
 	return result, nil
 }
 
+// family is the resource family an edit's Family flag covers.
+func (p *DecisionPolicy) family(edit RuleEdit, action, resource string) string {
+	if !edit.Family || p.ResourceFamily == nil {
+		return ""
+	}
+	return p.ResourceFamily(action, resource)
+}
+
 // ChangeRule is EditRule with provenance, reason and expiry. A stale revision
 // always conflicts. An uncatalogued action or an out-of-bounds edit is invalid.
 // A rule written for a program path that keeps an unresolved short alias is
@@ -307,7 +323,7 @@ func (p *DecisionPolicy) ChangeRuleContext(ctx context.Context, expected string,
 	}
 	result := wire.PolicyEdit{}
 	noWrite := errors.New("rights: policy edit without write")
-	change := ruleChange{permit: edit.Permit, by: by, at: p.now(), ttl: edit.TTL, why: edit.Why, exact: edit.Exact}
+	change := ruleChange{permit: edit.Permit, by: by, at: p.now(), ttl: edit.TTL, why: edit.Why, family: p.family(edit, action, resource)}
 	capture := func(f decisionFile) {
 		result.Revision = p.revision(f)
 		if r, found := decidingRule(f.Rules, subject, action, resource, change.at, keyOnce()); found {

@@ -27,6 +27,15 @@ type operatorAllowReceipt struct {
 	id        string
 	retained  []string
 	bindHosts bool
+	// pin is the first image pin the Allow's edit writes for the program
+	// that asked (firstPinFor).
+	pin *imagePin
+	// replay answers an id already applied whose permits are in force as
+	// applied; without it such an id is a conflict.
+	replay bool
+	// keepBlock answers conflict when a live Block decides any of the
+	// rules, while the edit still restamps every live permit.
+	keepBlock bool
 }
 
 // ApplyFirstUseAllow commits complete derived permits and their occurrence's
@@ -53,7 +62,16 @@ func (p *DecisionPolicy) ApplyFirstUseAllow(ctx context.Context, expected string
 		edit.QuestionID = id
 	}
 	receipt.bindHosts = true
-	return p.changeRulesBounded(ctx, work, expected, rules, edit, authorize, receipt, false, false, maxGroupedRules, nil)
+	if !meta {
+		if receipt.pin, err = p.firstPinFor(ctx, rules[0].Subject, edit.Asker); err != nil {
+			return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeUnavailable}, err
+		}
+	}
+	result, err := p.changeRulesBounded(ctx, work, expected, rules, edit, authorize, receipt, false, false, maxGroupedRules, nil)
+	if err == nil {
+		p.recordFirstPinSigner(ctx, receipt.pin)
+	}
+	return result, err
 }
 
 func firstUseAllowReceipt(id string, retained []string) (*operatorAllowReceipt, bool) {

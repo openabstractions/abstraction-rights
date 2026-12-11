@@ -80,6 +80,13 @@ func (m *publisherMemory) remember(s wire.Subject, publisher, stamp string) {
 	m.byID[publisherKey(s)] = rememberedPublisher{publisher: publisher, stamp: stamp}
 }
 
+// forgetAll drops every remembered binding.
+func (m *publisherMemory) forgetAll() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.byID = nil
+}
+
 func (m *publisherMemory) forget(s wire.Subject) {
 	m.mu.Lock()
 	delete(m.byID, publisherKey(s))
@@ -195,9 +202,13 @@ func (p *DecisionPolicy) publisherFor(ctx context.Context, s wire.Subject) (stri
 // re-pin removes the earlier image's permits before a
 // conversion could move them.
 func (p *DecisionPolicy) ruleSubject(ctx context.Context, s wire.Subject, meta bool) ruleSubjectBinding {
-	moved := nativePathSubject(s) && p.deferredNativeDecision(ctx, s) == nil && p.imagePinMoved(ctx, s)
+	pin := imagePinHolds
+	if nativePathSubject(s) && p.deferredNativeDecision(ctx, s) == nil {
+		pin = p.imagePinMoved(ctx, s)
+	}
 	binding := p.publisherRuleSubject(ctx, s, meta)
-	binding.imageMoved = moved && binding.rule == binding.caller
+	binding.imageMoved = pin == imagePinMovedOff && binding.rule == binding.caller
+	binding.pinUnsaved = pin == imagePinUnsaved
 	return binding
 }
 
@@ -214,10 +225,18 @@ func (p *DecisionPolicy) publisherRuleSubject(ctx context.Context, s wire.Subjec
 	if !ok {
 		f, _, err := p.readDecisionAdmitted(context.WithValue(ctx, unloggedReadKey{}, true))
 		if err == nil {
-			if bound, found := publisherBound(f, s); found && p.boundImageContinues(ctx, s, f, bound) {
-				target := wire.Subject{Account: s.Account, Program: bound.Program}
-				binding.publisher, binding.rule = target, target
-				return binding
+			if bound, found := publisherBound(f, s); found {
+				continues, err := p.boundImageContinues(ctx, s, f, bound)
+				if err != nil {
+					// Not known now: unavailable unless a path Block decides.
+					binding.held = true
+					return binding
+				}
+				if continues {
+					target := wire.Subject{Account: s.Account, Program: bound.Program}
+					binding.publisher, binding.rule = target, target
+					return binding
+				}
 			}
 		}
 		binding.publisherUnproved = true
@@ -272,8 +291,9 @@ func (p *DecisionPolicy) publisherRuleSubject(ctx context.Context, s wire.Subjec
 
 // boundImageContinues reports whether an unsigned image running at a path
 // bound to a publisher continues under AppContinues: it may then read that
-// publisher's rules by its binding.
-func (p *DecisionPolicy) boundImageContinues(ctx context.Context, s wire.Subject, f decisionFile, bound wire.Subject) bool {
+// publisher's rules by its binding. A signer record not read now answers
+// its cause.
+func (p *DecisionPolicy) boundImageContinues(ctx context.Context, s wire.Subject, f decisionFile, bound wire.Subject) (bool, error) {
 	peer := BoundPeer(ctx)
 	if peer != nil {
 		subject, err := enforce.SubjectFromPeer(peer)
@@ -286,14 +306,18 @@ func (p *DecisionPolicy) boundImageContinues(ctx context.Context, s wire.Subject
 	// A publisher's rules need the running process as evidence: the file at
 	// the path shows what is on disk, and another image may still run.
 	if peer == nil {
-		return false
+		return false, nil
 	}
-	observed, ok := p.observation(peer, s.Program)
+	observed, ok := p.observation(ctx, peer, s.Program)
 	if !ok || observed.unavailable {
-		return false
+		return false, nil
 	}
 	pin, _ := imagePinOf(f, s)
-	return AppContinues(AppPlace{Account: s.Account, Program: s.Program}, p.approvedImage(f, s, pin), p.currentAppImage(s, observed)) == AppContinuesAccepted
+	approved, _, err := p.approvedImage(ctx, f, s, pin)
+	if err != nil {
+		return false, err
+	}
+	return AppContinues(AppPlace{Account: s.Account, Program: s.Program}, approved, p.currentAppImage(s, observed)) == AppContinuesAccepted, nil
 }
 
 type ruleSubjectKey struct{}
@@ -310,6 +334,9 @@ type ruleSubjectBinding struct {
 	// imageMoved turns the caller's own permits off: its path is pinned to
 	// another image. Its Blocks still decide.
 	imageMoved bool
+	// pinUnsaved makes the check unavailable: the caller's path needs a
+	// first pin that could not be saved.
+	pinUnsaved bool
 }
 
 // observePublisherHold also runs after the rules read, so an unclear move

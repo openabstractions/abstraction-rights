@@ -522,8 +522,11 @@ func TestSelectorsBundleOriginAndReplayAfterRevoke(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	v, e = p.ApplyPermissionEffect(context.Background(), selectorRevision(t, p), effect, RuleEdit{By: s}, id, []string{id}, func() error { return nil })
-	if e != nil || v.Outcome != wire.PolicyEditOutcomeConflict {
+	before := selectorRevision(t, p)
+	v, e = p.ApplyPermissionEffect(context.Background(), before, effect, RuleEdit{By: s}, id, []string{id}, func() error { return nil })
+	// The replay of an applied answer whose permit was removed is a
+	// conflict and writes nothing: the removal stays.
+	if e != nil || v.Outcome != wire.PolicyEditOutcomeConflict || len(v.Current) != 0 || selectorRevision(t, p) != before {
 		t.Fatal("completed receipt restored revoked permit", v, e)
 	}
 }

@@ -249,6 +249,15 @@ func beforeReplacement(err error) bool {
 
 // reportChanges is the synchronous entry for an ordinary edit or expiry.
 // It always runs its own first round.
+// IdentityChanged reports a change of identity that rules depend on, such
+// as a signer found revoked: it forgets every remembered publisher binding
+// and runs the same reporting rounds as a commit, so each live holder
+// decides again now with the signer's programs judged afresh.
+func (p *DecisionPolicy) IdentityChanged() error {
+	p.publishers.forgetAll()
+	return p.reportChanges()
+}
+
 func (p *DecisionPolicy) reportChanges() error {
 	_, more, err := p.reportRounds()
 	if more {

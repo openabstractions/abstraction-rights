@@ -16,6 +16,7 @@ import (
 
 const operatorQ1 = "11111111111111111111111111111111"
 const operatorQ2 = "22222222222222222222222222222222"
+const operatorQ3 = "33333333333333333333333333333333"
 
 func legacyCompleteFixture(t *testing.T) (*metaFixture, wire.PermissionEffect) {
 	t.Helper()
@@ -56,7 +57,8 @@ func TestLegacyCompleteEffectAtomicApplyCurrentAndUndo(t *testing.T) {
 		t.Fatal(check)
 	}
 	replay, err := f.p.ApplyLegacyPermissionEffect(t.Context(), edit.Revision, effect, RuleEdit{By: f.panel, Exact: true}, operatorQ1, []string{operatorQ1}, func() error { return nil })
-	if err != nil || replay.Outcome != wire.PolicyEditOutcomeConflict || len(replay.Current) != 3 {
+	// A replay while the effect is in force reads applied and writes nothing.
+	if err != nil || replay.Outcome != wire.PolicyEditOutcomeApplied || len(replay.Current) != 3 {
 		t.Fatal(replay, err)
 	}
 	undone, err := f.p.UndoLegacyPermissionEffect(t.Context(), edit.Revision, effect, nil, operatorQ1, func() error { return nil })
@@ -147,7 +149,7 @@ func TestLegacyCompleteEffectCancelledAndUnavailableCommitRecovery(t *testing.T)
 	}
 	revision := f.revision(t)
 	edit, err = f.p.ApplyLegacyPermissionEffect(t.Context(), revision, effect, RuleEdit{By: f.panel, Exact: true}, operatorQ1, []string{operatorQ1}, func() error { return nil })
-	if err != nil || edit.Outcome != wire.PolicyEditOutcomeConflict || len(edit.Current) != 3 || f.revision(t) != revision {
+	if err != nil || edit.Outcome != wire.PolicyEditOutcomeApplied || len(edit.Current) != 3 || f.revision(t) != revision {
 		t.Fatal("reconcile replay", edit, err)
 	}
 }
@@ -255,9 +257,11 @@ func TestOperatorAllowFailedAndReceiptOnlyEdits(t *testing.T) {
 		t.Fatalf("first receipt-only Apply: %+v %v", edit, err)
 	}
 	before = edit.Revision
+	// The same answer later restamps its time.
+	f.advance(time.Second)
 	ordinary, err := f.p.ChangeRules(before, rules, RuleEdit{Permit: &permit, By: f.panel}, func() error { return nil })
-	if err != nil || ordinary.Revision != before {
-		t.Fatalf("ordinary no-op changed revision: %+v %v", ordinary, err)
+	if err != nil || ordinary.Outcome != wire.PolicyEditOutcomeApplied || ordinary.Revision == before {
+		t.Fatalf("ordinary repeat did not restamp: %+v %v", ordinary, err)
 	}
 }
 
@@ -379,4 +383,115 @@ func TestOperatorAllowEveryRightsWriterPreservesProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	check()
+}
+
+// Q1 is an answering program's answer and Q2 the person's same answer,
+// given through a first-use question, over one of its permits. The rights
+// file keeps no copy of the rule Q2 replaced: the person's Undo of Q2
+// removes that permit, the program cannot reach it, and the program's Undo
+// of Q1 removes the rest. No permit is left that no Undo reaches.
+func TestUndoOfAPersonsAnswerOverAnAnsweringProgramsAnswer(t *testing.T) {
+	f, effect := legacyCompleteFixture(t)
+	f.enroll(t, 0)
+	allow := func() error { return nil }
+	if edit, err := f.p.ChangeLegacyPermissionEffectUnderAnswer(t.Context(), f.holder, effect, "routine application answer", operatorQ1, true, allow); err != nil || edit.Outcome != wire.PolicyEditOutcomeApplied {
+		t.Fatal("Q1", edit, err)
+	}
+	f.advance(time.Second)
+	rules, ok := f.p.legacyPermissionRules(effect)
+	if !ok {
+		t.Fatal("no rules")
+	}
+	permit := true
+	edit, err := f.p.ApplyFirstUseAllow(t.Context(), f.revision(t), rules[:1], RuleEdit{Permit: &permit, By: f.panel, Exact: true}, operatorQ2, []string{operatorQ2}, allow)
+	if err != nil || edit.Outcome != wire.PolicyEditOutcomeApplied {
+		t.Fatal("Q2", edit, err)
+	}
+	if read := f.p.ReadRule(rules[0].Subject, rules[0].Action, rules[0].Resource); read.Record == nil || read.Record.SetBy != f.panel {
+		t.Fatal("the person's answer did not restamp", read)
+	}
+	if undo, err := f.p.RevokeAnswerPermits(f.revision(t), f.holder, rules[0].Subject, []string{rules[0].Action}, rules[0].Resource, operatorQ2, allow); err != nil || undo.Outcome != wire.PolicyEditOutcomeConflict {
+		t.Fatal("the answering program reached the person's answer", undo, err)
+	}
+	if undo, err := f.p.UndoLegacyPermissionEffect(t.Context(), f.revision(t), effect, nil, operatorQ2, allow); err != nil || undo.Outcome != wire.PolicyEditOutcomeApplied || len(undo.Current) != 2 {
+		t.Fatal("the person's Undo of Q2", undo, err)
+	}
+	if d := f.p.Decide(rules[0].Subject, rules[0].Action, rules[0].Resource); d.Outcome != wire.DecisionOutcomeNotGranted {
+		t.Fatal("Q2's permit stayed after its Undo", d)
+	}
+	if undo, err := f.p.UndoLegacyPermissionEffect(t.Context(), f.revision(t), effect, &f.holder, operatorQ1, allow); err != nil || undo.Outcome != wire.PolicyEditOutcomeApplied || len(undo.Current) != 0 {
+		t.Fatal("the program's Undo of Q1", undo, err)
+	}
+}
+
+// Q1 is an answering program's application-permission answer and Q2 the
+// person's same Allow through the asks record. Q2 restamps every permit
+// with the person as setter: the program's Undo of Q1 and its later answer
+// leave the person's Allow, and the person's Undo of Q2 removes it.
+func TestPersonsApplicationAllowRestampsAnAnsweringProgramsAnswer(t *testing.T) {
+	f, effect := legacyCompleteFixture(t)
+	f.enroll(t, 0)
+	allow := func() error { return nil }
+	if edit, err := f.p.ChangeLegacyPermissionEffectUnderAnswer(t.Context(), f.holder, effect, "routine application answer", operatorQ1, true, allow); err != nil || edit.Outcome != wire.PolicyEditOutcomeApplied {
+		t.Fatal("Q1", edit, err)
+	}
+	f.advance(time.Second)
+	edit, err := f.p.ApplyLegacyPermissionEffect(t.Context(), f.revision(t), effect, RuleEdit{By: f.panel, Exact: true}, operatorQ2, []string{operatorQ1, operatorQ2}, allow)
+	if err != nil || edit.Outcome != wire.PolicyEditOutcomeApplied || len(edit.Current) != 3 {
+		t.Fatal("Q2", edit, err)
+	}
+	rules, _ := f.p.legacyPermissionRules(effect)
+	personsAllow := func(step string) {
+		t.Helper()
+		for _, rule := range rules {
+			read := f.p.ReadRule(rule.Subject, rule.Action, rule.Resource)
+			if read.Record == nil || !read.Record.Rule.Permit || read.Record.SetBy != f.panel {
+				t.Fatal(step, rule.Action, read)
+			}
+			if carries, err := f.p.PermitCarriesAnswer(t.Context(), operatorQ2); err != nil || !carries {
+				t.Fatal(step, "the permit lost Q2", err)
+			}
+		}
+	}
+	personsAllow("Q2 kept the program as setter")
+	if undo, err := f.p.UndoLegacyPermissionEffect(t.Context(), f.revision(t), effect, &f.holder, operatorQ1, allow); err != nil || undo.Outcome == wire.PolicyEditOutcomeApplied && len(undo.Current) != 3 {
+		t.Fatal("the program's Undo of Q1", undo, err)
+	}
+	personsAllow("the program's Undo of Q1 reached the person's Allow")
+	if again, err := f.p.ChangeLegacyPermissionEffectUnderAnswer(t.Context(), f.holder, effect, "routine application answer", operatorQ3, true, allow); err != nil {
+		t.Fatal("the program's later answer", again, err)
+	}
+	personsAllow("the program's later answer took over the person's Allow")
+	undo, err := f.p.UndoLegacyPermissionEffect(t.Context(), f.revision(t), effect, nil, operatorQ2, allow)
+	if err != nil || undo.Outcome != wire.PolicyEditOutcomeApplied || len(undo.Current) != 0 {
+		t.Fatal("the person's Undo of Q2", undo, err)
+	}
+	for _, rule := range rules {
+		if d := f.p.Decide(rule.Subject, rule.Action, rule.Resource); d.Outcome != wire.DecisionOutcomeNotGranted {
+			t.Fatal("a permit stayed after the person's Undo", rule.Action, d)
+		}
+	}
+}
+
+// The person's application-permission Allow leaves a live Block of any of
+// its rules standing and answers conflict, whoever set the Block.
+func TestPersonsApplicationAllowKeepsALiveBlock(t *testing.T) {
+	f, effect := legacyCompleteFixture(t)
+	f.enroll(t, 0)
+	allow := func() error { return nil }
+	if edit, err := f.p.ChangeLegacyPermissionEffectUnderAnswer(t.Context(), f.holder, effect, "routine application answer", operatorQ1, true, allow); err != nil || edit.Outcome != wire.PolicyEditOutcomeApplied {
+		t.Fatal("Q1", edit, err)
+	}
+	deny := false
+	if _, err := f.p.ChangeRule(f.revision(t), effect.Subject, effect.Selections[1].Permission.Action, "app:editor", RuleEdit{Permit: &deny, By: f.panel, Exact: true}, allow); err != nil {
+		t.Fatal(err)
+	}
+	before := f.revision(t)
+	edit, err := f.p.ApplyLegacyPermissionEffect(t.Context(), before, effect, RuleEdit{By: f.panel, Exact: true}, operatorQ2, []string{operatorQ1, operatorQ2}, allow)
+	if err != nil || edit.Outcome != wire.PolicyEditOutcomeConflict || f.revision(t) != before {
+		t.Fatal("the Allow over a live Block", edit, err)
+	}
+	if d := f.p.Decide(effect.Subject, effect.Selections[1].Permission.Action, "app:editor"); d.Outcome != wire.DecisionOutcomeDenied {
+		t.Fatal("the Block did not stay", d)
+	}
 }

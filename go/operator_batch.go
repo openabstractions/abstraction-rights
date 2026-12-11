@@ -174,8 +174,13 @@ func (p *DecisionPolicy) changeRulesBounded(ctx context.Context, work *decisionE
 				return nil, noWrite
 			}
 		}
-		if p.revision(f) != expected || receipt != nil && slices.Contains(f.AppliedOperatorAnswers, receipt.id) {
+		if applied := receipt != nil && slices.Contains(f.AppliedOperatorAnswers, receipt.id); applied || p.revision(f) != expected {
+			// An answer already on record whose permits are still in force
+			// is applied at the current revision; nothing is written.
 			result = wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeConflict, Revision: p.revision(f)}
+			if applied && receipt.replay && p.rulesInForce(f, base, rules, keyOnce()) {
+				result.Outcome = wire.PolicyEditOutcomeApplied
+			}
 			if current, found := decidingRule(f.Rules, base, rules[0].Action, rules[0].Resource, p.now(), keyOnce()); found {
 				public := publicRule(current)
 				result.Current = &public
@@ -197,7 +202,7 @@ func (p *DecisionPolicy) changeRulesBounded(ctx context.Context, work *decisionE
 			}
 		}
 		skip := make([]bool, len(rules))
-		if edit.PreserveOtherSetter {
+		if edit.PreserveOtherSetter || receipt != nil && receipt.keepBlock {
 			key := keyOnce()
 			for i, rule := range rules {
 				if current, found := decidingRule(f.Rules, base, rule.Action, rule.Resource, now, key); found && !expired(current, now) {
@@ -206,7 +211,7 @@ func (p *DecisionPolicy) changeRulesBounded(ctx context.Context, work *decisionE
 						result = wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeConflict, Revision: p.revision(f), Current: &public}
 						return nil, noWrite
 					}
-					if !setByHolder(current, by, key) {
+					if edit.PreserveOtherSetter && !setByHolder(current, by, key) {
 						skip[i] = true
 					}
 				}
@@ -226,7 +231,7 @@ func (p *DecisionPolicy) changeRulesBounded(ctx context.Context, work *decisionE
 				}
 			}
 			changed, err := applyDecisionRule(&f, rule.Subject, rule.Action, rule.Resource,
-				ruleChange{permit: &permit, by: by, at: now, ttl: ttl, why: edit.Why, exact: edit.Exact, questionID: edit.QuestionID, hostBinding: binding})
+				ruleChange{permit: &permit, by: by, at: now, ttl: ttl, why: edit.Why, questionID: edit.QuestionID, hostBinding: binding, family: p.family(edit, rule.Action, rule.Resource)})
 			if err != nil {
 				return nil, err
 			}
@@ -239,6 +244,9 @@ func (p *DecisionPolicy) changeRulesBounded(ctx context.Context, work *decisionE
 			})
 			f.AppliedOperatorAnswers = append(f.AppliedOperatorAnswers, receipt.id)
 			slices.Sort(f.AppliedOperatorAnswers)
+			if err := p.addFirstPin(&f, receipt); err != nil {
+				return nil, err
+			}
 			changedAny = true
 		}
 		if changedAny {
@@ -264,4 +272,17 @@ func (p *DecisionPolicy) changeRulesBounded(ctx context.Context, work *decisionE
 		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeUnavailable}, err
 	}
 	return result, nil
+}
+
+// rulesInForce reports whether each rule decides permitted for base now:
+// the rule a decision uses is a live permit.
+func (p *DecisionPolicy) rulesInForce(f decisionFile, base wire.Subject, rules []wire.PolicyRule, key programKeys) bool {
+	now := p.now()
+	for _, rule := range rules {
+		current, found := decidingRule(f.Rules, base, rule.Action, rule.Resource, now, key)
+		if !found || !current.Permit || expired(current, now) {
+			return false
+		}
+	}
+	return true
 }

@@ -86,7 +86,9 @@ func TestLegacyFanoutAppliesEachRuleAndRemovesOneAlone(t *testing.T) {
 	}
 }
 
-func TestLegacyFanoutSkipsAllowedPairAndKeepsBlocks(t *testing.T) {
+// The person's Allow restamps a pair another setter already allowed and
+// leaves a Block standing.
+func TestLegacyFanoutRestampsAllowedPairAndKeepsBlocks(t *testing.T) {
 	f, effect := legacyFanoutFixture(t)
 	permit, deny := true, false
 	if _, err := f.p.ChangeRule(f.revision(t), f.appA, "example/one", "app:editor", RuleEdit{Permit: &permit, By: f.holder, Exact: true}, func() error { return nil }); err != nil {
@@ -98,8 +100,8 @@ func TestLegacyFanoutSkipsAllowedPairAndKeepsBlocks(t *testing.T) {
 	}
 	for _, row := range edit.Current {
 		target := string(row.Rule.Selection.Selector.Target)
-		if target == `"app:editor"` && row.SetBy != f.holder || target == `"app:viewer"` && row.SetBy != f.panel {
-			t.Fatal("an already allowed pair was rewritten", row)
+		if row.SetBy != f.panel {
+			t.Fatal("the person's Allow kept another setter", target, row)
 		}
 	}
 	g, other := legacyFanoutFixture(t)

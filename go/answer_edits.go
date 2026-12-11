@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
@@ -47,12 +48,18 @@ func (p *DecisionPolicy) StopAnswerer(expected string, answerer wire.Subject, al
 		}
 		key := keyOnce()
 		before := len(f.Rules)
+		var revoked []decisionRule
 		f.Rules = slices.DeleteFunc(f.Rules, func(r decisionRule) bool {
 			if IsMetaRule(r.Action, r.Resource) && sameTarget(r, answerer, MetaAnswerAction, MetaScopeApps, key) {
 				return true
 			}
-			return alsoRevokeGrants && r.Permit && !IsMetaRule(r.Action, r.Resource) && setByHolder(r, answerer, key)
+			if alsoRevokeGrants && r.Permit && !IsMetaRule(r.Action, r.Resource) && setByHolder(r, answerer, key) {
+				revoked = append(revoked, r)
+				return true
+			}
+			return false
 		})
+		p.revokeFamilyPermits(&f, revoked, key)
 		if len(f.Rules) == 0 {
 			f.Rules = nil
 		}
@@ -164,9 +171,14 @@ func (p *DecisionPolicy) revokeAnswerPermits(ctx context.Context, work *decision
 			return nil, noWrite
 		}
 		slices.Sort(indices)
+		revoked := make([]decisionRule, 0, len(indices))
+		for _, i := range indices {
+			revoked = append(revoked, f.Rules[i])
+		}
 		for i := len(indices) - 1; i >= 0; i-- {
 			f.Rules = slices.Delete(f.Rules, indices[i], indices[i]+1)
 		}
+		p.revokeFamilyPermits(&f, revoked, key)
 		if len(f.Rules) == 0 {
 			f.Rules = nil
 		}
@@ -181,4 +193,23 @@ func (p *DecisionPolicy) revokeAnswerPermits(ctx context.Context, work *decision
 		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeUnavailable}, err
 	}
 	return result, nil
+}
+
+// revokeFamilyPermits removes, for each revoked permit, the permits of the
+// same subject and action on the other resources of its family
+// (ResourceFamily), as the person's own edit of one of them does. Blocks
+// stay.
+func (p *DecisionPolicy) revokeFamilyPermits(f *decisionFile, revoked []decisionRule, key programKeys) {
+	if p.ResourceFamily == nil {
+		return
+	}
+	for _, gone := range revoked {
+		family := p.ResourceFamily(gone.Action, gone.Resource)
+		if family == "" || !strings.HasPrefix(gone.Resource, family) {
+			continue
+		}
+		f.Rules = slices.DeleteFunc(f.Rules, func(r decisionRule) bool {
+			return r.Permit && r.Action == gone.Action && strings.HasPrefix(r.Resource, family) && sameTarget(r, gone.Subject, gone.Action, r.Resource, key)
+		})
+	}
 }

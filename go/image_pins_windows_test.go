@@ -5,6 +5,7 @@ package rights
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -27,6 +28,8 @@ import (
 
 func (f *publisherFixture) pinOf(t *testing.T) (imagePin, bool) {
 	t.Helper()
+	// The flights a decision started end before the state is read.
+	f.policy.waitPinFlights()
 	return imagePinOf(f.stateFile(t), f.pathSubject(f.app))
 }
 
@@ -44,8 +47,8 @@ func (f *publisherFixture) restart(t *testing.T) *bytes.Buffer {
 }
 
 // A signature that could not be read is not "no signature": a live decision
-// keeps the permits off for this call and edits nothing, and the start leaves
-// the pin for the next start.
+// is unavailable and edits nothing, and the start leaves the pin for the
+// next start.
 func TestUnreadableSignatureKeepsPinAndEditsNothing(t *testing.T) {
 	f := newPublisherFixture(t)
 	f.restart(t)
@@ -60,6 +63,8 @@ func TestUnreadableSignatureKeepsPinAndEditsNothing(t *testing.T) {
 		t.Fatalf("first image: %s", got)
 	}
 	stop()
+	// The flights a decision started end before the state is read.
+	f.policy.waitPinFlights()
 	before := f.stateFile(t)
 
 	install(t, f.app, appBuild(t, "unsigned-unreadable"))
@@ -69,7 +74,7 @@ func TestUnreadableSignatureKeepsPinAndEditsNothing(t *testing.T) {
 	}
 	t.Cleanup(func() { verifyHeldImage = saved })
 
-	if got := f.policy.Decide(path, publisherAction, "chat").Outcome; got != wire.DecisionOutcomeNotGranted {
+	if got := f.policy.Decide(path, publisherAction, "chat").Outcome; got != wire.DecisionOutcomeUnavailable {
 		t.Fatalf("live decision with an unreadable signature: %v", got)
 	}
 	after := f.stateFile(t)
@@ -85,7 +90,7 @@ func TestUnreadableSignatureKeepsPinAndEditsNothing(t *testing.T) {
 	}
 }
 
-func TestRewrittenUnsignedProgramAsksAndDenyRemovesItsPermits(t *testing.T) {
+func TestRewrittenUnsignedProgramAsksAndKeepsItsPermitsStored(t *testing.T) {
 	f := newPublisherFixture(t)
 	f.restart(t)
 	first, second := f.builds["unsigned"], appBuild(t, "unsigned-2")
@@ -133,22 +138,6 @@ func TestRewrittenUnsignedProgramAsksAndDenyRemovesItsPermits(t *testing.T) {
 	if pin, ok := f.pinOf(t); !ok || pin.Image != buildHash(first) {
 		t.Fatalf("Ask moved the pin: %+v %v", pin, ok)
 	}
-	if changed, err := f.policy.ResolveChangedProgram(context.Background(), path, buildHash(first), buildHash(second), false); err != nil || !changed {
-		t.Fatalf("Don't allow = %v, %v", changed, err)
-	}
-	if got := f.require(t, peer, "chat"); got != "not_granted" {
-		t.Fatalf("after Don't allow: %s", got)
-	}
-	if got := f.require(t, peer, "blocked"); got != "denied" {
-		t.Fatalf("after Don't allow Block: %s", got)
-	}
-	state = f.stateFile(t)
-	if len(state.Rules) != 1 || state.Rules[0].Permit {
-		t.Fatalf("Don't allow did not remove the permit and keep the Block: %+v", state.Rules)
-	}
-	if pin, ok := f.pinOf(t); !ok || pin.Image != buildHash(second) {
-		t.Fatalf("Don't allow did not pin the new image: %+v %v", pin, ok)
-	}
 	if err := AuditMatchesState(AuditPathFor(f.state), f.state); err != nil {
 		t.Fatalf("audit and state: %v", err)
 	}
@@ -195,12 +184,23 @@ func TestNewImageInUserFolderAsksOnceAndAllowRestores(t *testing.T) {
 	if state := f.stateFile(t); len(state.Rules) != 2 || state.Rules[0].Permit && state.Rules[1].Permit {
 		t.Fatalf("Ask changed the stored rules: %+v", state.Rules)
 	}
-	if changed, err := f.policy.ResolveChangedProgram(context.Background(), path, buildHash(first), buildHash(second), true); err != nil || !changed {
+	moved := make(chan string, 1)
+	f.policy.PinMoved = func(subject wire.Subject, image string) {
+		if subject.Program == path.Program {
+			moved <- image
+		}
+	}
+	if changed, err := f.policy.ResolveChangedProgram(context.Background(), path, buildHash(first), buildHash(second)); err != nil || !changed {
 		t.Fatalf("Allow = %v, %v", changed, err)
 	}
 	if pin, ok := f.pinOf(t); !ok || pin.Image != buildHash(second) || pin.Size != int64(len(second)) {
 		t.Fatalf("Allow did not move the pin: %+v %v", pin, ok)
 	}
+	// The enrollment's follower learns the pin that holds after the move.
+	if image := <-moved; image != buildHash(second) {
+		t.Fatalf("PinMoved named %s, want the new image", image)
+	}
+	f.policy.PinMoved = nil
 	if got := f.require(t, peer, "chat"); got != "permitted" {
 		t.Fatalf("after Allow: %s", got)
 	}
@@ -232,6 +232,8 @@ func TestUnchangedUnsignedProgramKeepsItsPermitsAcrossRestart(t *testing.T) {
 		t.Fatalf("first start: %s", got)
 	}
 	stop()
+	// The flights a decision started end before the state is read.
+	f.policy.waitPinFlights()
 	before := f.stateFile(t)
 
 	f.restart(t)
@@ -420,6 +422,8 @@ func TestPinChangedBetweenCheckAndEditEndsWithoutChange(t *testing.T) {
 			t.Fatalf("first image: %s", got)
 		}
 		stop()
+		// The first image's pin is written before the race is staged.
+		f.policy.waitPinFlights()
 		saved := appTrustedExecutable
 		appTrustedExecutable = func(program string, owners trustedpath.Owners) error {
 			if samePathName(program, f.app) {
@@ -435,12 +439,12 @@ func TestPinChangedBetweenCheckAndEditEndsWithoutChange(t *testing.T) {
 		changed := imagePin{Image: strings.Repeat("c", 64), Size: 99}
 		imagePinBeforeEdit = func() {
 			once.Do(func() {
-				current, ok := f.pinOf(t)
+				current, ok := imagePinOf(f.stateFile(t), path)
 				if !ok {
 					t.Fatal("no pin before the edit")
 				}
 				changed.Account, changed.Program, changed.At = current.Account, current.Program, stamp(time.Now())
-				if !f.policy.saveImagePin(context.Background(), path, programImage{digest: changed.Image, size: changed.Size}, true, true, current, f.policy.changeContext) {
+				if f.policy.saveImagePin(context.Background(), path, imageObservation{image: programImage{digest: changed.Image, size: changed.Size}, unsigned: true}, true, current, f.policy.changeContext) != imagePinSaved {
 					t.Fatal("the intervening pin was not saved")
 				}
 			})
@@ -470,6 +474,8 @@ func TestPinChangedBetweenCheckAndEditEndsWithoutChange(t *testing.T) {
 			t.Fatalf("first image: %s", got)
 		}
 		stop()
+		// The first image's pin is written before the race is staged.
+		f.policy.waitPinFlights()
 		saved := appTrustedExecutable
 		appTrustedExecutable = func(program string, owners trustedpath.Owners) error {
 			if samePathName(program, f.app) {
@@ -485,12 +491,12 @@ func TestPinChangedBetweenCheckAndEditEndsWithoutChange(t *testing.T) {
 		changed := imagePin{Image: strings.Repeat("d", 64), Size: 88}
 		imagePinBeforeEdit = func() {
 			once.Do(func() {
-				current, ok := f.pinOf(t)
+				current, ok := imagePinOf(f.stateFile(t), path)
 				if !ok {
 					t.Fatal("no pin before the settlement")
 				}
 				changed.Account, changed.Program, changed.At = current.Account, current.Program, stamp(time.Now())
-				if !f.policy.saveImagePin(context.Background(), path, programImage{digest: changed.Image, size: changed.Size}, true, true, current, f.policy.changeContext) {
+				if f.policy.saveImagePin(context.Background(), path, imageObservation{image: programImage{digest: changed.Image, size: changed.Size}, unsigned: true}, true, current, f.policy.changeContext) != imagePinSaved {
 					t.Fatal("the intervening pin was not saved")
 				}
 			})
@@ -776,7 +782,7 @@ func TestChangedAllowDropsOnlyDelegation(t *testing.T) {
 	old, _ := f.pinOf(t)
 	second := appBuild(t, "unsigned-delegation")
 	install(t, f.app, second)
-	if ok, err := f.policy.ResolveChangedProgram(context.Background(), path, old.Image, buildHash(second), true); err != nil || !ok {
+	if ok, err := f.policy.ResolveChangedProgram(context.Background(), path, old.Image, buildHash(second)); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	var chat, block bool
@@ -839,11 +845,21 @@ func TestRefusalRetriesEnrollmentEndAfterRestart(t *testing.T) {
 	f.require(t, peer, "chat")
 	stop()
 	old, _ := f.pinOf(t)
-	second := appBuild(t, "unsigned-refused")
-	install(t, f.app, second)
 	ctx := context.Background()
-	if ok, err := f.policy.ResolveChangedProgram(ctx, path, old.Image, buildHash(second), false); err != nil || !ok {
-		t.Fatal(ok, err)
+	// A pin that ends the enrollment, as an earlier release's refusal wrote.
+	if err := f.policy.change(func(data []byte) ([]byte, error) {
+		state, err := f.policy.decodeDecision(data)
+		if err != nil {
+			return nil, err
+		}
+		for i := range state.ImagePins {
+			if state.ImagePins[i] == old {
+				state.ImagePins[i].EndEnrollment = true
+			}
+		}
+		return json.Marshal(state)
+	}); err != nil {
+		t.Fatal(err)
 	}
 	if err := f.policy.FinishEnrollmentEnds(ctx, path.Account, func(string) error { return errors.New("interrupted") }); err == nil {
 		t.Fatal("missing cleanup")

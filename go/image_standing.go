@@ -38,6 +38,11 @@ type ImageStanding struct {
 type ImagePin struct {
 	Publisher string
 	Digest    string
+	// Signer is the publisher subject recorded with the pinned image of a
+	// signed program, when it named a product. Maker is who signed it
+	// (identity MakerOfCode, amendment 14).
+	Signer string
+	Maker  string
 }
 
 // PinOf is the pin rights records for subject: the digest of the unsigned
@@ -53,15 +58,47 @@ func (p *DecisionPolicy) PinOf(ctx context.Context, subject wire.Subject) ImageP
 		return ImagePin{}
 	}
 	if pin, ok := imagePinOf(f, s); ok {
-		return ImagePin{Digest: pin.Image}
+		// A signer record not read now leaves the pin's digest, which
+		// alone decides an unsigned image's standing.
+		record, _ := p.signerRecordOf(ctx, pin)
+		return ImagePin{Digest: pin.Image, Signer: record.Signer, Maker: record.makerOf()}
 	}
 	return ImagePin{}
 }
 
+// ReadPin is PinOf for a caller that must tell an unread record from none:
+// it returns the error of a policy or signer record it could not read, and
+// takes a damaged signer record for one it could not read. The signer record
+// is read only when the pin names another image than image, the digest of
+// the image the caller holds; a pin of that image answers its digest alone.
+func (p *DecisionPolicy) ReadPin(ctx context.Context, subject wire.Subject, image string) (ImagePin, error) {
+	s, err := NormalizeDecisionSubject(subject)
+	if err != nil || !nativePathSubject(s) {
+		return ImagePin{}, nil
+	}
+	f, _, err := p.readDecisionAdmitted(context.WithValue(ctx, unloggedReadKey{}, true))
+	if err != nil {
+		return ImagePin{}, err
+	}
+	pin, ok := imagePinOf(f, s)
+	if !ok {
+		return ImagePin{}, nil
+	}
+	if image != "" && strings.EqualFold(pin.Image, image) {
+		return ImagePin{Digest: pin.Image}, nil
+	}
+	record, err := p.connectSignerRecordOf(ctx, pin)
+	if err != nil {
+		return ImagePin{}, err
+	}
+	return ImagePin{Digest: pin.Image, Signer: record.Signer, Maker: record.makerOf()}, nil
+}
+
 // PeerImageEvidence is the evidence of the image peer's process runs, and
 // the subject it is bound to: its code identity, and the image identity
-// captured for the process, or the file at its path now.
-func (p *DecisionPolicy) PeerImageEvidence(peer *identity.Peer) (identity.ImageEvidence, wire.Subject, bool) {
+// captured for the process, or the file at its path now. A reading of the
+// file takes ctx's time.
+func (p *DecisionPolicy) PeerImageEvidence(ctx context.Context, peer *identity.Peer) (identity.ImageEvidence, wire.Subject, bool) {
 	if peer == nil {
 		return identity.ImageEvidence{}, wire.Subject{}, false
 	}
@@ -77,7 +114,7 @@ func (p *DecisionPolicy) PeerImageEvidence(peer *identity.Peer) (identity.ImageE
 	ev := identity.ImageEvidence{Program: s.Program, Code: code, Proof: proof, Platform: peer.Platform}
 	ev.FileKey, _ = peer.ImageFileKey()
 	if unsignedProof(proof) {
-		observed, ok := p.observation(peer, s.Program)
+		observed, ok := p.observation(ctx, peer, s.Program)
 		if !ok || observed.unavailable {
 			return identity.ImageEvidence{}, wire.Subject{}, false
 		}

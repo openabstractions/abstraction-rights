@@ -262,8 +262,14 @@ func TestRemoteSubjectMatchesOnlyExactRuleAndNoIdentityKeys(t *testing.T) {
 	if err = os.WriteFile(p.path, []byte("broken"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if p.Decide(s, decisionAction, "content").Outcome != wire.DecisionOutcomeUnavailable {
-		t.Fatal("outage granted")
+	// A write from outside the policy reaches its decisions when its folder
+	// notice is read; CheckState reads the file now, as a host does after its
+	// own notice of the change.
+	if err := p.CheckState(t.Context()); err == nil {
+		t.Fatal("a broken state read as decidable")
+	}
+	if got := p.Decide(s, decisionAction, "content"); got.Outcome != wire.DecisionOutcomeUnavailable {
+		t.Fatalf("a broken state was not unavailable: %+v", got)
 	}
 }
 

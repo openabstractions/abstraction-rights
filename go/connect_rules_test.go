@@ -157,3 +157,40 @@ func TestSelectorBatchUndoUsesExactConnectKeys(t *testing.T) {
 		t.Fatalf("the Connect permission remained: %v", got)
 	}
 }
+
+// The person connects an app that asks for notifications and downloads,
+// then connects it again after its declaration dropped downloads. The second
+// Connect's receipt holds the notification rule alone, the earlier
+// receipt's download rule leaves, and Undo of the second Connect leaves
+// none of the app's rules.
+func TestReconnectWithNarrowedDeclarationRemovesEarlierReceipt(t *testing.T) {
+	s := scriptHost(t)
+	panel := subject(t)
+	p := defaultsPolicy(t, filepath.Join(personfolders.TempDir(t), "decisions.json"), s)
+	admit := func() error { return nil }
+	first, second := strings.Repeat("c", 48), strings.Repeat("d", 48)
+	notify := wire.PolicyRule{Subject: s, Action: testNotifyAction, Resource: ResourceAccount, Permit: true}
+	job := wire.PolicyRule{Subject: s, Action: ActionJobSubmit, Resource: ResourceDownloadJobs, Permit: true}
+	program := ConnectProgram{Path: s.Program}
+	if added, err := p.WriteConnectRules(t.Context(), "editor", first, []wire.PolicyRule{notify, job}, []ConnectProgram{program, program}, panel, false, admit, nil); err != nil || len(added) != 2 {
+		t.Fatalf("first Connect: %+v, %v", added, err)
+	}
+	if added, err := p.WriteConnectRules(t.Context(), "editor", second, []wire.PolicyRule{notify}, []ConnectProgram{program}, panel, false, admit, nil); err != nil || len(added) != 1 {
+		t.Fatalf("second Connect: %+v, %v", added, err)
+	}
+	if got := decide(t, p, s, job.Action, job.Resource); got != wire.DecisionOutcomeNotGranted {
+		t.Fatalf("the earlier receipt's download rule stayed: %v", got)
+	}
+	if id, ok := p.StandingConnectReceipt(t.Context(), "editor"); !ok || id != second {
+		t.Fatalf("standing receipt %q, %v; want the second Connect's", id, ok)
+	}
+	if removed, err := p.RemoveConnectRules(t.Context(), "editor", second, panel, admit); err != nil || len(removed) != 1 {
+		t.Fatalf("Undo of the second Connect removed %+v, %v", removed, err)
+	}
+	for _, r := range []wire.PolicyRule{notify, job} {
+		if got := decide(t, p, s, r.Action, r.Resource); got != wire.DecisionOutcomeNotGranted {
+			t.Fatalf("%s after Undo: %v", r.Action, got)
+		}
+	}
+}
+

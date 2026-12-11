@@ -69,7 +69,9 @@ func Listen(endpoint string, policy *rights.DecisionPolicy, enforcer AuthorizeEn
 		return nil, e
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	gate := watch.NewGate(16) // Leave connection slots for reads and edits.
+	// A policy observation waits without a place, so its count matches every
+	// other observation gate.
+	gate := watch.NewGate(watch.DefaultWaiters)
 	return &Host{listener: listen.Sessions(l, listen.SessionOptions{MaxSessions: 32}), owner: owner.Uid, policy: policy, enforcer: enforcer, ctx: ctx, cancel: cancel, slots: listen.NewCallAdmission(32), operatorEpoch: hex.EncodeToString(epoch[:]), observationGate: gate, removeObservation: policy.OnChange(gate.Advance)}, nil
 }
 func (h *Host) Close() error {
@@ -133,7 +135,7 @@ func (h *Host) Serve(ctx context.Context) error {
 					observationContext: call.WaitContext,
 				}
 				var reply []byte
-				reply, e = wire.ServeEndpoint(call.Frame, "openabstractions", "",
+				reply, e = wire.ServeEndpointContext(listen.CallContext(call), call.Frame, "openabstractions", "",
 					&wire.AuthorizationDispatcher{Handler: &receiver{host: h, call: call, ctx: ordinaryCtx}},
 					&wire.AuthorizationOperatorDispatcher{Handler: &operator},
 					&wire.SelectorAuthorizationDispatcher{Handler: &selectorReceiver{receiver{host: h, call: call, ctx: ordinaryCtx}}},

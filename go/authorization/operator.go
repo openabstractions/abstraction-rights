@@ -269,7 +269,7 @@ func (r *operatorReceiver) SetRulesFor(expected string, rules []wire.PolicyRule,
 		return wire.PolicyEdit{Outcome: operatorPolicyError(err)}, nil
 	}
 	permit := rules[0].Permit
-	result, err := r.host.policy.ChangeRules(expected, rules, rights.RuleEdit{Permit: &permit, By: by, TTL: ttl, Why: why, Exact: true}, func() error { _, err := r.authorizeDirect(); return err })
+	result, err := r.host.policy.ChangeRules(expected, rules, rights.RuleEdit{Permit: &permit, By: by, TTL: ttl, Why: why, Exact: true, Family: true}, func() error { _, err := r.authorizeDirect(); return err })
 	if err != nil {
 		return wire.PolicyEdit{Outcome: operatorPolicyError(err)}, nil
 	}
@@ -286,7 +286,7 @@ func (r *operatorReceiver) edit(expected string, subject wire.Subject, action, r
 	if rights.IsMetaRule(action, resource) && r.call.Recheck() != nil {
 		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeForbidden}, nil
 	}
-	edit.By = by
+	edit.By, edit.Family = by, true
 	result, err := r.host.policy.ChangeRuleContext(r.ctx, expected, subject, action, resource, edit, func() error { _, err := r.authorizeDirect(); return err })
 	if err != nil {
 		return wire.PolicyEdit{Outcome: operatorPolicyError(err)}, nil

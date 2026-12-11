@@ -16842,9 +16842,9 @@ pub trait Authorization {
     type Error;
     /// Evaluate through the existing explicitly admitted enforcer boundary.
     /// Empty minimum requests an observation. A nonempty minimum is mandatory:
-    /// an older or incomparable state refuses unavailable. Unknown method never
-    /// permits fallback dropping the minimum. Both observations and minima are
-    /// bounded opaque values, not permission leases.
+    /// an older state or one from another epoch refuses unavailable. Unknown
+    /// method never permits fallback dropping the minimum. Both observations
+    /// and minima are bounded opaque values, not permission leases.
     fn decide_for_at_least_revision(&self, subject: Subject, action: ::std::string::String, resource: ::std::string::String, at_least_revision: ::std::string::String) -> ::std::result::Result<RevisionDecision, Self::Error>;
     /// Read published descriptive metadata for the current catalogue under
     /// same-account receiving

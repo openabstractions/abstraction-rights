@@ -605,7 +605,8 @@ func TestDeferredUnsavedAfterNoChangeAndRefusal(t *testing.T) {
 	caller, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	ctx, report := p.DeferOnChange(caller)
-	if result, err := apply(ctx, allow); err != nil || result.Outcome != wire.PolicyEditOutcomeApplied {
+	// Revoking a rule that is not there changes nothing and writes nothing.
+	if result, err := p.ChangeRuleContext(ctx, selectorRevision(t, p), s, decisionAction, "absent", RuleEdit{By: s}, allow); err != nil || result.Outcome != wire.PolicyEditOutcomeApplied {
 		t.Fatalf("no-change edit = %+v, %v", result, err)
 	}
 	refused := errors.New("test: refused by the pre-save guard")

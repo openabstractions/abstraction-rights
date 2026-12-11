@@ -304,16 +304,39 @@ SHA-256 and size of the file at the path.
    path's permits stay stored and switched off, and its Blocks decide. The
    first need raises one `registry.program.review` question for the
    program, cause `unsigned:changed`: "<App> was changed. Let it keep its
-   permissions?", with "Allow" and "Don't allow", and the folder and
+   permissions?", with "Allow" and "Not now", and the folder and
    "OpenAbstractions cannot check who made the new version" in the details.
    Allow names the old and new digest, moves the pin and keeps every permit
-   and Block. Don't allow removes the permits, keeps Blocks, pins the new
-   image, and ends the enrollment and its chats. Another change before the
+   and Block; Turn on or Connect in the Panel while the question stands is
+   the same Allow. Not now, a closed window and an expired question write
+   nothing: the pin stays on the old image, the permits stay stored and
+   off, and the question is asked again at the first need after the pause.
+   Another change before the
    answer withdraws the question, and a late answer applies nothing.
+   The Connect of an administrator's entry answers for the administrator: it
+   leaves the question standing and, at a pin without a maker, moves the
+   pin and drops the permits given to the earlier image; where the
+   platform examines no signature it moves the pin with every permit kept.
 4. **No proof.** A live check needs the bound process's own image and
-   publisher; a process that gives no image, or a signature that could not
-   be read, decides with the path's permits off for that call and saves
-   nothing. A check without a bound peer also saves nothing. Blocks decide.
+   publisher. Blocks decide first in every case below.
+   - **Same bytes.** An image whose SHA-256 and size equal the path's pin
+     holds the pin when only its signature check did not finish: the
+     permits decide as in item 2. The signer record is not repaired in
+     that check, and the reading names no publisher subject.
+   - **A reading that will succeed later** answers `unavailable` in these
+     cases only: a signature check that started and did not finish
+     (identity `Peer.CodeUnavailable`), with an unpinned path or bytes
+     other than the pin's; a file another writer holds; a file that
+     changed while it was read. The check grants nothing, removes nothing,
+     moves no pin, saves nothing and raises no question. The next check
+     reads again. The runtime logs the cause once per program and image.
+   - **A reading no later check can perform** keeps the answer of the
+     path's permits off for that call, with the questions RIGHTS-A9 and
+     the first-use rules raise for it, and nothing saved. The cases: a
+     process with no image path; a platform whose peer carries no image
+     record; a check without a bound peer whose file is gone or is not on
+     a local volume; any other failure outside the list above.
+   - A check without a bound peer also saves nothing.
 5. **Limits.** A platform that examines no signature (Linux) pins nothing.
    The pin covers the program file alone, as a Windows signature does. A
    program of the same account can rewrite the rules file (RIGHTS-A8 item
@@ -324,8 +347,11 @@ SHA-256 and size of the file at the path.
    programs whose file an update replaced: when `AppContinues` accepts the
    new image the pin moves and every permit and Block stays; otherwise the
    pin stays on the old image and the changed-program question above is
-   raised, with the permits stored and switched off until answered. No
-   other program is settled this way.
+   raised, with the permits stored and switched off until answered. A
+   settle whose reading could not be performed (item 4) changes nothing
+   and raises no question; the program's next check settles it by item 3,
+   whose `AppContinues` moves the pin of a same-signer update without a
+   question. No other program is settled this way.
 
 Held by: `go/image_pins_windows_test.go` (tag `oa_identitytest`),
 `serve/unsigned_pin_grants_windows_test.go` and
@@ -667,9 +693,14 @@ recheck context and operator authority after lock waiting, before changing
 policy. A mismatched revision MUST always return `conflict` and the current
 revision and exact target rule, even when the desired content matches.
 `Applied` carries the resulting revision and an optional current rule;
-revocation carries none. A no-op edit preserves the revision and writes no
-record. An empty policy has a stable content revision without creating the
-file. The revision is a content identity: restoring identical content
+revocation carries none. Every applied rule edit writes its setter, service
+time and reason, also when the answer is unchanged, and the newest answer
+decides. Such an edit replaces the rule whole, its answer question
+included. A revocation of an absent rule preserves the revision and writes no
+record. Two kinds of repeat write nothing: the runtime's own automatic
+writers, which read the rule first and skip one that exists, and an answering
+program that repeats its own live permit under the policy lock. An empty policy has a stable content revision without
+creating the file. The revision is a content identity: restoring identical content
 restores that revision. Enumeration epochs change on restart; durable
 content revisions do not.
 
@@ -700,11 +731,13 @@ record; a prior service returns unknown_method without a polling fallback.
 `DecideForAtLeastRevision` MUST use the same native receiving account,
 designated enforcer and rechecked Program admission as `DecideFor`. Its empty
 `at_least_revision` requests an observation. A nonempty minimum MUST be honored;
-an older or incomparable state returns `unavailable` without an observation.
+an older state or one from another epoch returns `unavailable` without an observation.
 Unknown-method and transport failures MUST NOT fall back to an unfenced method.
 The decision and its `observed_revision` MUST use one state read and clock sample.
 Both strings are bounded to 128 bytes. The opaque observation orders commits
-within the same durable epoch and native configuration identity. It conveys a
+within one durable epoch. A minimum is met by the same epoch at an equal or
+later commit, under any configuration. Two observations are equal only when
+epoch, configuration and commit are equal. It conveys a
 state observation, with no permission lifetime. Expiry is evaluated afresh.
 
 The native owner explicitly enables this method after final configuration and
@@ -717,7 +750,8 @@ Unconfigured hosts refuse this method. Enabling never designates an enforcer.
 
 Private `rights-decisions@8` stores an epoch and commit sequence in the existing
 CAS file. Each committed semantic change advances the sequence; failed and no-op
-edits preserve it. Exhaustion refuses a change. Restarts preserve the order.
+edits preserve it. A rule edit that restamps an unchanged answer is a committed
+change. Exhaustion refuses a change. Restarts preserve the order.
 Metadata migration preserves profile-7 content revisions by excluding order
 and projecting the profile to 7. Profiles 2 through 6 remain readable (kept) and make one explicit
 canonicalization revision transition on enablement, as existing real writes
@@ -829,7 +863,8 @@ writes: a single `question.answer` permit on `apps` with no question
 identity, so no answer-scoped removal reaches it. No permit an Apply writes
 carries an expiry. The host's `MetaHolder` refusal applies. A first Apply
 with already matching live permits MAY write its receipt alone and change
-the content revision. Ordinary setters keep their existing no-op semantics.
+the content revision. An ordinary setter restamps a matching live rule and
+changes the content revision.
 A completed occurrence or stale revision MUST return `conflict` with the
 current revision and optional current rule, and MUST NOT restore lapsed
 permits. Failed or conflicted first writes leave the answer retryable.
@@ -1237,7 +1272,9 @@ edit passes it. The Panel window edits directly, matched by its installed
 image's file identity. The Asks presenter that draws its person-only popups,
 matched the same way, answers and completes the effect of an answered
 question (`ApplyFirstUseAllow`, `ApplyPermissionAllow`), and makes no other
-edit. Every other operator program, the command line first of all, MUST
+edit. An Allow whose answer id is already applied and whose permits are still in
+force answers `applied` at the current revision and writes nothing; a revoked
+or expired one answers `conflict`. Every other operator program, the command line first of all, MUST
 use `RequestChange(change, wait_ms)` with a typed `PolicyChange`: `set_rule`
 (with SetRuleFor's `ttl_ms` and `why`), `revoke_rule`, `set_default`,
 `register_action` or `retire_action`. The service holds the request in its own

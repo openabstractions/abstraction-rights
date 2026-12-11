@@ -1,9 +1,11 @@
 package rights
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"testing"
+	"time"
 
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
@@ -209,4 +211,25 @@ func containsProfile(data []byte, profile string) bool {
 		Profile string `json:"profile"`
 	}
 	return json.Unmarshal(data, &f) == nil && f.Profile == profile
+}
+
+// An answering program that repeats its own live permit writes nothing,
+// also at a later time.
+func TestAnsweringProgramRepeatWritesNothing(t *testing.T) {
+	f := newMetaFixture(t)
+	f.enroll(t, 0)
+	answerGrant(t, f, f.appA, decisionAction, "Q1")
+	before, err := os.ReadFile(f.p.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.advance(time.Minute)
+	answerGrant(t, f, f.appA, decisionAction, "Q2")
+	after, err := os.ReadFile(f.p.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("the answering program's repeat rewrote the rights file:\nbefore %s\nafter  %s", before, after)
+	}
 }

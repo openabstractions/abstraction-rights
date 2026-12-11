@@ -10,9 +10,8 @@ import (
 )
 
 // A new unsigned image at a pinned path asks and keeps every permit and Block
-// stored and switched off; Don't allow then removes the permits with one
-// removal under the image cause and pins the new image.
-func TestNewUnsignedImageAsksThenDenyDropsPermitsAndKeepsBlocks(t *testing.T) {
+// stored and switched off.
+func TestNewUnsignedImageAsksAndKeepsPermitsAndBlocks(t *testing.T) {
 	f := newPublisherFixture(t)
 	f.restart(t)
 	path := f.pathSubject(f.app)
@@ -55,28 +54,6 @@ func TestNewUnsignedImageAsksThenDenyDropsPermitsAndKeepsBlocks(t *testing.T) {
 	}
 	if after := len(f.stateFile(t).Rules); after != 3 || len(causes) != 0 {
 		t.Fatalf("Ask changed rules or removed receipts: %d %v", after, causes)
-	}
-	if changed, err := f.policy.ResolveChangedProgram(context.Background(), path, buildHash(f.builds["unsigned"]), buildHash(second), false); err != nil || !changed {
-		t.Fatalf("Don't allow = %v, %v", changed, err)
-	}
-	for _, resource := range []string{"borrow", "chat"} {
-		if got := f.require(t, peer, resource); got != "not_granted" {
-			t.Fatalf("%s after Don't allow: %s", resource, got)
-		}
-	}
-	if got := f.require(t, peer, "blocked"); got != "denied" {
-		t.Fatalf("the Block after Don't allow: %s", got)
-	}
-	if pin, ok := f.pinOf(t); !ok || pin.Image != buildHash(second) {
-		t.Fatalf("re-pin %+v %v", pin, ok)
-	}
-	// The host clears the receipts of what an image revocation removed, and
-	// only of that: the removal names its cause.
-	if len(causes) != 1 || causes[0] != AuditCauseImage {
-		t.Fatalf("removal causes %v", causes)
-	}
-	if after := len(f.stateFile(t).Rules); after != 1 {
-		t.Fatalf("rules after Don't allow: %d", after)
 	}
 	if err := AuditMatchesState(AuditPathFor(f.state), f.state); err != nil {
 		t.Fatal(err)

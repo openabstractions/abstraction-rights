@@ -24,6 +24,13 @@ type ApprovedImage struct {
 	Size      int64
 	Publisher string
 	Roots     []string
+	// Signer is the publisher subject pinned with the image, when it had
+	// one (imagePin.Signer). Maker is who signed the pinned image
+	// (identity MakerOfCode, amendment 14).
+	Signer string
+	Maker  string
+	// Plain marks a pinned signed image that does not run other scripts.
+	Plain bool
 }
 
 // AppImage is the image running at a place now. Staged reports that Digest is
@@ -34,6 +41,47 @@ type AppImage struct {
 	Size      int64
 	Publisher string
 	Staged    bool
+	// Signer is the image's signature in publisher-subject form, when it
+	// names a product (signerOf). Maker is who signed it (identity
+	// MakerOfCode). RunsScripts is identity's RunsForeignCode for a signed
+	// image. Product is its signed product name, "" for none.
+	Signer      string
+	Maker       string
+	Product     string
+	RunsScripts bool
+	// PinnedMaker is the maker recorded for the pinned image the change is
+	// judged against, set on the image a changed-program question names.
+	PinnedMaker string
+}
+
+// SameMaker reports whether two signers name the same proven identity:
+// organization, common name, country, registration number, jurisdiction,
+// team or development key, whatever the product or file name. Each is a
+// maker (identity.ParseMaker) or a publisher subject. A publisher subject
+// holds no state or locality, so against one only the parts it holds are
+// compared.
+func SameMaker(a, b string) bool {
+	made, ok := MakerOf(a)
+	now, nowOK := MakerOf(b)
+	if !ok || !nowOK {
+		return false
+	}
+	if !identity.IsMaker(a) || !identity.IsMaker(b) {
+		return made.WithoutPlace() == now.WithoutPlace()
+	}
+	return made == now
+}
+
+// MakerOf is the maker a signer names: a maker itself, or the maker of a
+// publisher subject.
+func MakerOf(signer string) (identity.Maker, bool) {
+	if maker, ok := identity.ParseMaker(signer); ok {
+		return maker, true
+	}
+	if publisher, ok := identity.ParsePublisherSubject(signer); ok {
+		return publisher.Maker(), true
+	}
+	return identity.Maker{}, false
 }
 
 // AppContinuesOutcome is the answer AppContinues gives for one app place.
@@ -55,6 +103,11 @@ var appTrustedExecutable = trustedpath.CheckExecutable
 //  2. now has a valid signature of the approved publisher, with the same
 //     product and file name, inside one of the approved publisher's recorded
 //     install roots;
+//     2b. the approved image was pinned with its maker and now is at the
+//     same path with a valid signature of the same maker, whatever its
+//     product or original file name, or whether it names one; another
+//     maker asks, and so does a new image that runs other scripts where the
+//     pinned one did not;
 //  3. the approved image had a publisher and now has a valid signature of
 //     another one: ask, in every folder;
 //  4. the program and every folder above it can be changed by machine owners
@@ -73,6 +126,14 @@ func AppContinues(subject AppPlace, approved ApprovedImage, now AppImage) AppCon
 	if approved.Image != "" && now.Digest != "" && strings.EqualFold(approved.Image, now.Digest) && approved.Size == now.Size &&
 		approved.Place.Program != "" && subject.Program != "" && samePathName(approved.Place.Program, subject.Program) {
 		return AppContinuesAccepted
+	}
+	if approved.Maker != "" && now.Maker != "" {
+		if !SameMaker(approved.Maker, now.Maker) || approved.Plain && now.RunsScripts {
+			return AppContinuesAsked
+		}
+		if approved.Place.Program != "" && samePathName(approved.Place.Program, subject.Program) && samePathName(program, subject.Program) {
+			return AppContinuesAccepted
+		}
 	}
 	approvedPublisher, approvedSigned := identity.ParsePublisherSubject(approved.Publisher)
 	nowPublisher, nowSigned := identity.ParsePublisherSubject(now.Publisher)

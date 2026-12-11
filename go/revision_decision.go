@@ -70,6 +70,8 @@ func (p *DecisionPolicy) configuration(label string) string {
 // Call after configuration and before sharing. The bounded native label versions
 // the owner's callback semantics; bump it when those semantics change. Configure
 // no policy fields afterwards. The library hashes this label with actual config.
+// A bumped label or changed configuration changes the observation only; a
+// minimum from the same epoch is still met.
 // Profile7 content hashes survive metadata migration; legacy2..6 canonicalize once.
 func (p *DecisionPolicy) EnableRevisionDecisions(label string) error {
 	work := p.lifetime.beginWork()
@@ -224,8 +226,10 @@ func (p *DecisionPolicy) CheckLegacyOperationAtLeastRevisionContext(ctx context.
 	}
 	config := p.revisionConfigurationDigest
 	if minimum != "" {
-		epoch, c, n, _ := parseRevisionObservation(minimum)
-		if epoch != f.Order.Epoch || c != config || n > f.Order.Sequence {
+		// A minimum is met by the same epoch at an equal or later commit,
+		// under any configuration: the decision below is made afresh.
+		epoch, _, n, _ := parseRevisionObservation(minimum)
+		if epoch != f.Order.Epoch || n > f.Order.Sequence {
 			return refusal(wire.DecisionOutcomeUnavailable)
 		}
 	}
@@ -235,4 +239,29 @@ func (p *DecisionPolicy) CheckLegacyOperationAtLeastRevisionContext(ctx context.
 		return wire.RevisionDecision{Decision: d}
 	}
 	return wire.RevisionDecision{Decision: d, ObservedRevision: revisionObservation(f.Order, config)}
+}
+
+// DecisionEpoch reads the epoch of the decisions file: a random value made
+// when EnableRevisionDecisions gives the file its order, kept by every
+// writer, and new after the file is reset, removed or repaired. A file
+// without an order yet, or no file, answers "". An error is a file that
+// could not be read. It supplies no authority.
+func (p *DecisionPolicy) DecisionEpoch() (string, error) {
+	return p.DecisionEpochContext(context.Background())
+}
+
+// DecisionEpochContext is DecisionEpoch read within ctx's time alone: a
+// ctx with a deadline replaces DecisionReadBudget.
+func (p *DecisionPolicy) DecisionEpochContext(ctx context.Context) (string, error) {
+	if _, ok := ctx.Deadline(); ok {
+		ctx = context.WithValue(ctx, callerTimeKey{}, true)
+	}
+	f, _, err := p.readDecisionContext(ctx)
+	if err != nil {
+		return "", err
+	}
+	if f.Order == nil {
+		return "", nil
+	}
+	return f.Order.Epoch, nil
 }

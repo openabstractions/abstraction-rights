@@ -88,6 +88,13 @@ func install(t *testing.T, path string, data []byte) {
 // called.
 func connect(t *testing.T, path string) (*identity.Peer, func()) {
 	t.Helper()
+	return connectThrough(t, path, "")
+}
+
+// connectThrough is connect for the program path, started by the host
+// program when host is set.
+func connectThrough(t *testing.T, path, host string) (*identity.Peer, func()) {
+	t.Helper()
 	name := fmt.Sprintf(`\\.\pipe\oa-rights-publisher-%d-%d`, os.Getpid(), publisherPipes.Add(1))
 	n, _ := windows.UTF16PtrFromString(name)
 	server, err := windows.CreateNamedPipe(n, windows.PIPE_ACCESS_DUPLEX,
@@ -97,6 +104,10 @@ func connect(t *testing.T, path string) (*identity.Peer, func()) {
 	}
 	cmd := exec.Command(path)
 	cmd.Env = append(os.Environ(), publisherChildEnv+"="+name)
+	if host != "" {
+		cmd = exec.Command(host)
+		cmd.Env = append(os.Environ(), publisherChildEnv+"="+name, publisherHostEnv+"="+path)
+	}
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		windows.CloseHandle(server)
@@ -155,6 +166,19 @@ type publisherFixture struct {
 
 func newPublisherFixture(t *testing.T) *publisherFixture {
 	t.Helper()
+	return newPublisherFixtureWith(t, nil)
+}
+
+// publisherBuild is one more build of the fixture app and the signature the
+// test trust gives it; a nil code leaves it unsigned.
+type publisherBuild struct {
+	data []byte
+	code *identity.Code
+}
+
+// newPublisherFixtureWith is newPublisherFixture with more builds, by tag.
+func newPublisherFixtureWith(t *testing.T, more map[string]publisherBuild) *publisherFixture {
+	t.Helper()
 	current, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
@@ -172,6 +196,9 @@ func newPublisherFixture(t *testing.T) *publisherFixture {
 		return identity.Publisher{Organization: "OpenAbstractions Test", CommonName: "OpenAbstractions Test", Product: "OpenAbstractions"}, true
 	}
 	f := &publisherFixture{policy: policy, state: state, account: current.Uid, app: filepath.Join(dir, "Apps", "Chat", "Chat.exe"), builds: map[string][]byte{}}
+	// A flight a decision left running ends before its folder
+	// is removed.
+	t.Cleanup(func() { f.policy.waitPinFlights() })
 	signed := identity.Code{Organization: "Example Software Ltd", CommonName: "Example Software Ltd", Product: "Example Chat", OriginalName: "Chat.exe"}
 	other := identity.Code{Organization: "Other Publisher Inc", CommonName: "Other Publisher Inc", Product: "Example Chat", OriginalName: "Chat.exe"}
 	own := identity.Code{Organization: "OpenAbstractions Test", CommonName: "OpenAbstractions Test", Product: "OpenAbstractions", OriginalName: "Chat.exe"}
@@ -181,6 +208,12 @@ func newPublisherFixture(t *testing.T) *publisherFixture {
 		f.builds[tag] = data
 		if code != nil {
 			trust[buildHash(data)] = *code
+		}
+	}
+	for tag, build := range more {
+		f.builds[tag] = build.data
+		if build.code != nil {
+			trust[buildHash(build.data)] = *build.code
 		}
 	}
 	identity.IdentityTestTrust(t, trust)

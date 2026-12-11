@@ -192,6 +192,7 @@ func (p *DecisionPolicy) ensureRules(ctx context.Context, rules, sources []wire.
 			}
 		}
 		changedAny := false
+		var copies [][2]decisionRule
 		for _, i := range pending {
 			rule, s := rules[i], subjects[i]
 			// An earlier pending entry can already have written this
@@ -235,6 +236,9 @@ func (p *DecisionPolicy) ensureRules(ctx context.Context, rules, sources []wire.
 				return nil, err
 			}
 			written[i] = true
+			if changed && moved != nil {
+				copies = append(copies, [2]decisionRule{carried[i], {Subject: s, Action: rule.Action, Resource: rule.Resource}})
+			}
 			if changed && fromConnect {
 				if moved != nil {
 					rule.Subject = s
@@ -247,6 +251,18 @@ func (p *DecisionPolicy) ensureRules(ctx context.Context, rules, sources []wire.
 			return nil, noWrite
 		}
 		f.Profile = DecisionProfile
+		if len(copies) > 0 {
+			stored := storedRules(f)
+			var writes []RuleWrite
+			for _, c := range copies {
+				if got, ok := stored(c[1]); ok {
+					writes = append(writes, ruleWrite("", true, c[0], got))
+				}
+			}
+			if err := p.observeRuleWrites(ctx, writes); err != nil {
+				return nil, err
+			}
+		}
 		return json.Marshal(f)
 	})
 	if err != nil && !errors.Is(err, noWrite) {
@@ -279,16 +295,26 @@ func (p *DecisionPolicy) ensureRulesAddOnly(ctx context.Context, work *decisionE
 		if err != nil {
 			return nil, err
 		}
+		applied := false
 		if connect != nil {
-			connect.base = 0
+			connect.base, connect.replaced, connect.dropped = 0, false, 0
 			if connect.extend {
 				held, last := connectSlots(f, connect.source)
-				if held < connect.held {
+				if held < connect.held || slices.ContainsFunc(f.AppliedConnects, func(source string) bool {
+					return connectApp(source) == connectApp(connect.source) && source != connect.source
+				}) {
 					return nil, ErrConnectWithdrawn
 				}
 				connect.base = last
 			} else if !connect.migrate && slices.Contains(f.AppliedConnects, connect.source) {
-				return nil, noWrite
+				if connect.answer == nil {
+					return nil, noWrite
+				}
+				// The Connect already stands: the answer adds only its receipt.
+				applied = true
+			}
+			if connect.answer != nil && slices.Contains(f.AppliedOperatorAnswers, connect.answer.id) {
+				return nil, ErrAnswerApplied
 			}
 			if connect.migrate && slices.ContainsFunc(f.MigratedConnects, func(source string) bool {
 				return connectApp(source) == connectApp(connect.source)
@@ -303,12 +329,26 @@ func (p *DecisionPolicy) ensureRulesAddOnly(ctx context.Context, work *decisionE
 		if data != nil && !bytes.Equal(data, before) {
 			return nil, errors.New("rights: decoding changes add-only decision state")
 		}
+		if connect != nil && !connect.extend && !connect.migrate && !applied {
+			var err error
+			if connect.replaced, connect.dropped, err = p.replaceConnectReceipt(ctx, &f, connect); err != nil {
+				return nil, err
+			}
+			if connect.replaced {
+				if before, err = json.Marshal(f); err != nil {
+					return nil, err
+				}
+			}
+		}
 		catalogue := p.catalogue(f)
 		key := keyOnce()
 		at := stamp(p.now())
 		var added []decisionRule
 		var addedPins []imagePin
 		for i, rule := range rules {
+			if applied {
+				break
+			}
 			rule.Subject = subjects[i]
 			if err := guards[i](); err != nil {
 				return nil, err
@@ -371,7 +411,16 @@ func (p *DecisionPolicy) ensureRulesAddOnly(ctx context.Context, work *decisionE
 			})
 			done[i] = true
 		}
-		if len(added) == 0 && (connect == nil || !connect.migrate) {
+		if connect != nil {
+			for _, program := range connect.programs {
+				if pin, ok := connectSignedPin(f, by.Account, program, at); ok && !slices.ContainsFunc(addedPins, func(prior imagePin) bool {
+					return imagePinKey(prior) == imagePinKey(pin)
+				}) {
+					addedPins = append(addedPins, pin)
+				}
+			}
+		}
+		if len(added) == 0 && len(addedPins) == 0 && (connect == nil || !connect.migrate && connect.answer == nil && !connect.replaced) {
 			return nil, noWrite
 		}
 		previousRules := f.Rules
@@ -399,7 +448,9 @@ func (p *DecisionPolicy) ensureRulesAddOnly(ctx context.Context, work *decisionE
 			return nil, errors.New("rights: Connect image pin capacity reached")
 		}
 		for _, pin := range addedPins {
-			setImagePin(&f, pin)
+			if _, err := p.setImagePin(&f, pin); err != nil {
+				return nil, err
+			}
 		}
 		if connect != nil {
 			receipts := &f.AppliedConnects
@@ -408,6 +459,13 @@ func (p *DecisionPolicy) ensureRulesAddOnly(ctx context.Context, work *decisionE
 			}
 			if err := recordAppliedConnect(receipts, connect.source); err != nil {
 				return nil, err
+			}
+			if r := connect.answer; r != nil {
+				if len(f.AppliedOperatorAnswers)+len(f.AppliedTypedAnswers) >= MaxAppliedOperatorAnswers {
+					return nil, errors.New("rights: answer receipt capacity reached")
+				}
+				f.AppliedOperatorAnswers = append(f.AppliedOperatorAnswers, r.id)
+				slices.Sort(f.AppliedOperatorAnswers)
 			}
 			for _, r := range added {
 				connect.written = append(connect.written, publicRule(r))

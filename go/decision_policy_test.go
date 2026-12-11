@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/openabstractions/abstraction-identity"
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -60,7 +61,7 @@ func subject(t *testing.T) wire.Subject {
 	}
 	return wire.Subject{Account: "test-account", Program: identity.CanonicalProgramPath(filepath.Clean(exe))}
 }
-func TestDecisionPolicyPersistenceRevocationAndNoop(t *testing.T) {
+func TestDecisionPolicyPersistenceRevocationAndRepeat(t *testing.T) {
 	path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 	p, e := LoadDecisionPolicy(path, []string{decisionAction})
 	if e != nil {
@@ -91,19 +92,22 @@ func TestDecisionPolicyPersistenceRevocationAndNoop(t *testing.T) {
 	if permit.Outcome != wire.DecisionOutcomePermitted || permit.PolicyRevision == empty.PolicyRevision {
 		t.Fatal(permit)
 	}
+	// The same answer again restamps its time.
 	before, _ := os.ReadFile(path)
+	p.Clock = func() time.Time { return time.Now().Add(clockAhead) }
 	if e = p.Set(s, decisionAction, "content", true); e != nil {
 		t.Fatal(e)
 	}
+	p.Clock = nil
 	after, _ := os.ReadFile(path)
-	if !bytes.Equal(before, after) {
-		t.Fatal("noop changed state")
+	if bytes.Equal(before, after) {
+		t.Fatal("a repeated answer was not written")
 	}
 	reopened, e := LoadDecisionPolicy(path, []string{decisionAction})
 	if e != nil {
 		t.Fatal(e)
 	}
-	if reopened.Decide(s, decisionAction, "content").PolicyRevision != permit.PolicyRevision {
+	if reopened.Decide(s, decisionAction, "content").PolicyRevision != p.Decide(s, decisionAction, "content").PolicyRevision {
 		t.Fatal("restart lost revision")
 	}
 	if e = p.Revoke(s, decisionAction, "content"); e != nil {
@@ -268,3 +272,6 @@ func TestDecisionPolicyDecidesAPackageFamilySubject(t *testing.T) {
 		t.Fatal("a malformed package family was stored")
 	}
 }
+
+// clockAhead moves a policy clock past the present; no test waits on it.
+const clockAhead = time.Minute

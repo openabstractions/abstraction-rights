@@ -138,8 +138,13 @@ func legacyEffectEdit(result wire.PolicyEdit, err error, current []wire.Selector
 	return wire.SelectorEdit{Outcome: result.Outcome, Revision: result.Revision, Current: current}, nil
 }
 
-// ApplyLegacyPermissionEffect commits the Book-pinned exact effect and its
-// completion receipt through the existing legacy policy mutation owner.
+// ApplyLegacyPermissionEffect commits the person's Book-pinned exact effect
+// and its completion receipt through the existing legacy policy mutation
+// owner. Its callers reach it only for an answer the asks record proves the
+// person gave.
+// effect is the effect of the asks record id names. An id already applied
+// whose permits are still in force answers applied at the current revision
+// and writes nothing; a revoked or expired one answers conflict.
 func (p *DecisionPolicy) ApplyLegacyPermissionEffect(ctx context.Context, expected string, effect wire.PermissionEffect, edit RuleEdit, id string, retained []string, authorize func() error) (wire.SelectorEdit, error) {
 	work, admissionErr := p.beginDecisionEdit(ctx)
 	if admissionErr != nil {
@@ -151,10 +156,21 @@ func (p *DecisionPolicy) ApplyLegacyPermissionEffect(ctx context.Context, expect
 	if !ok || !valid || edit.TTL != 0 || !edit.Deadline.IsZero() {
 		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeInvalid, Current: []wire.SelectorRuleRecord{}}, nil
 	}
+	// The person's Allow restamps every live permit of its rules with the
+	// person as setter and this answer's question; a live Block stays and
+	// the Allow answers conflict.
+	receipt.replay, receipt.keepBlock = true, true
 	permit := true
-	edit.Permit, edit.QuestionID, edit.PreserveOtherSetter = &permit, id, true
+	edit.Permit, edit.QuestionID, edit.PreserveOtherSetter = &permit, id, false
+	var pinErr error
+	if receipt.pin, pinErr = p.firstPinFor(ctx, effect.Subject, edit.Asker); pinErr != nil {
+		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeUnavailable, Current: []wire.SelectorRuleRecord{}}, pinErr
+	}
 	current := []wire.SelectorRuleRecord{}
 	result, err := p.changeRulesBounded(ctx, work, expected, rules, edit, authorize, receipt, false, legacyFanout(rules), MaxPermissionEffect, func(f decisionFile, _ string) { current = legacyEffectState(f, rules) })
+	if err == nil {
+		p.recordFirstPinSigner(ctx, receipt.pin)
+	}
 	return legacyEffectEdit(result, err, current)
 }
 
@@ -185,6 +201,7 @@ func (p *DecisionPolicy) ChangeLegacyPermissionEffectUnderAnswer(ctx context.Con
 
 // UndoLegacyPermissionEffect removes only the current rules carrying this
 // retained occurrence ID. A responder actor, when supplied, must still match.
+// effect is the effect of the asks record id names.
 func (p *DecisionPolicy) UndoLegacyPermissionEffect(ctx context.Context, expected string, effect wire.PermissionEffect, answerer *wire.Subject, id string, authorize func() error) (wire.SelectorEdit, error) {
 	work, admissionErr := p.beginDecisionEdit(ctx)
 	if admissionErr != nil {
@@ -288,8 +305,11 @@ func (p *DecisionPolicy) RemoveBundleContext(ctx context.Context, expected strin
 	return p.changeSelectors(ctx, work, expected, selectorChange{subject: s, edit: edit, removeOrigin: id}, authorize)
 }
 
-// ApplyPermissionEffect takes only the trusted pinned Book's canonical effect.
-// Completion proof and every member commit together; revoked effects never replay.
+// ApplyPermissionEffect takes only the trusted pinned Book's canonical effect:
+// effect is the effect of the asks record id names. Completion proof and
+// every member commit together; revoked effects never replay. An id already
+// applied whose permits are in force answers applied at the current revision
+// with this effect's rules and writes nothing.
 func (p *DecisionPolicy) ApplyPermissionEffect(ctx context.Context, expected string, effect wire.PermissionEffect, edit RuleEdit, id string, retained []string, authorize func() error) (wire.SelectorEdit, error) {
 	work, admissionErr := p.beginDecisionEdit(ctx)
 	if admissionErr != nil {
@@ -309,7 +329,15 @@ func (p *DecisionPolicy) ApplyPermissionEffect(ctx context.Context, expected str
 	permit := true
 	edit.QuestionID = id
 	edit.PreserveOtherSetter = true
-	return p.changeSelectors(ctx, work, expected, selectorChange{subject: effect.Subject, selections: cloneSelections(effect.Selections), permit: &permit, edit: edit, expansion: effect.Bundle, receipt: &operatorAllowReceipt{id: id, retained: retained}}, authorize)
+	pin, pinErr := p.firstPinFor(ctx, effect.Subject, edit.Asker)
+	if pinErr != nil {
+		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeUnavailable, Current: []wire.SelectorRuleRecord{}}, pinErr
+	}
+	result, err := p.changeSelectors(ctx, work, expected, selectorChange{subject: effect.Subject, selections: cloneSelections(effect.Selections), permit: &permit, edit: edit, expansion: effect.Bundle, receipt: &operatorAllowReceipt{id: id, retained: retained, pin: pin}}, authorize)
+	if err == nil {
+		p.recordFirstPinSigner(ctx, pin)
+	}
+	return result, err
 }
 func (p *DecisionPolicy) UndoPermissionEffect(ctx context.Context, expected string, effect wire.PermissionEffect, operator wire.Subject, id string, authorize func() error) (wire.SelectorEdit, error) {
 	work, admissionErr := p.beginDecisionEdit(ctx)
@@ -325,6 +353,33 @@ func (p *DecisionPolicy) UndoPermissionEffect(ctx context.Context, expected stri
 func (p *DecisionPolicy) AppliedPermissionEffect(id string) (bool, error) {
 	f, _, e := p.readDecision()
 	return slices.Contains(f.AppliedTypedAnswers, id), e
+}
+
+// selectionsInForce reports whether every selection decides permitted for
+// subject at revision: no consent block, no live non-permit of another
+// setter, and a live permit of its own.
+func (p *DecisionPolicy) selectionsInForce(f decisionFile, revision string, subject wire.Subject, selections []wire.PermissionSelection, now time.Time) bool {
+	for _, s := range selections {
+		if blocked, ok := p.consentBlockForSelection(f, revision, subject, s, now); blocked || !ok {
+			return false
+		}
+		permitted := false
+		for _, r := range f.SelectorRules {
+			if selectorExpired(r, now) {
+				continue
+			}
+			// A Never narrower than an all-selector also narrows it.
+			narrower := s.Selector.Kind == wire.ResourceSelectorKindAll && r.Selection.Permission == s.Permission && p.sameSelectorSubject(r, subject, revision)
+			if !r.Permit && (narrower || p.sameSelector(r, subject, s, revision, false)) {
+				return false
+			}
+			permitted = permitted || r.Permit && p.sameSelector(r, subject, s, revision, true)
+		}
+		if !permitted {
+			return false
+		}
+	}
+	return true
 }
 
 // The caller owns work admission through preparation and the save and report.
@@ -390,7 +445,17 @@ func (p *DecisionPolicy) changeSelectors(ctx context.Context, work *decisionEdit
 			}
 			return rows
 		}
-		if revision != expected || change.receipt != nil && slices.Contains(f.AppliedTypedAnswers, change.receipt.id) {
+		if change.receipt != nil && slices.Contains(f.AppliedTypedAnswers, change.receipt.id) {
+			// The answer is already on record. While its permits are in
+			// force it is applied at the current revision; a revoked or
+			// expired one is a conflict. Nothing is written.
+			result = wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeConflict, Revision: revision, Current: affected()}
+			if p.selectionsInForce(f, revision, change.subject, change.selections, now) {
+				result.Outcome = wire.PolicyEditOutcomeApplied
+			}
+			return nil, noWrite
+		}
+		if revision != expected {
 			result = wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeConflict, Revision: revision, Current: affected()}
 			return nil, noWrite
 		}
@@ -517,6 +582,9 @@ func (p *DecisionPolicy) changeSelectors(ctx context.Context, work *decisionEdit
 			}
 			f.AppliedTypedAnswers = append(f.AppliedTypedAnswers, change.receipt.id)
 			slices.Sort(f.AppliedTypedAnswers)
+			if err := p.addFirstPin(&f, change.receipt); err != nil {
+				return nil, err
+			}
 		}
 		pruneSelectorState(&f, now)
 		sortSelectorState(&f)

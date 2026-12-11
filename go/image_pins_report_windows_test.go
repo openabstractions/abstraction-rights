@@ -63,6 +63,8 @@ func TestDecisionMovingAPinNeverRunsOnChangeOnItsCaller(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("the decision ran an OnChange function on its own caller and waits for the caller's lock")
 	}
+	// The pin is written by its flight after the decision.
+	f.policy.waitPinFlights()
 	if pin, ok := f.pinOf(t); !ok || pin.Image != buildHash(second) {
 		t.Fatalf("the pin did not move: %+v %v", pin, ok)
 	}

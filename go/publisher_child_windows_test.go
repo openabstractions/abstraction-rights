@@ -5,6 +5,9 @@ package rights
 import (
 	"fmt"
 	"os"
+	"os/exec"
+	"slices"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -13,10 +16,25 @@ import (
 // publisherChildEnv names the pipe a child app connects to.
 const publisherChildEnv = "OA_RIGHTS_PUBLISHER_CHILD"
 
+// publisherHostEnv names the helper a host program starts.
+const publisherHostEnv = "OA_RIGHTS_PUBLISHER_HOST"
+
 // publisherChildMain makes this binary, copied to an app's path, an app that
 // connects to the pipe the environment names and stays connected until the
 // test closes the pipe.
 func publisherChildMain() (bool, int) {
+	// A host program starts the helper its environment names and waits for
+	// it, as Claude Code's claude.exe starts OA's helper.
+	if helper := os.Getenv(publisherHostEnv); helper != "" {
+		cmd := exec.Command(helper)
+		cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, publisherHostEnv+"=") })
+		cmd.Stderr = os.Stderr
+		if err := cmd.Run(); err != nil {
+			fmt.Fprintf(os.Stderr, "publisher host: %v\n", err)
+			return true, 1
+		}
+		return true, 0
+	}
 	name := os.Getenv(publisherChildEnv)
 	if name == "" {
 		return false, 0

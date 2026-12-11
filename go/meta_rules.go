@@ -360,14 +360,16 @@ func (p *DecisionPolicy) changeRulesUnderAnswer(ctx context.Context, work *decis
 			return nil, err
 		}
 		for i, action := range actions {
-			// A person's own live permit stands. A bound permit for a
-			// previous registration is inert and no longer reserves it.
+			// A person's own live permit stands, and the answering
+			// program's repeat of its own live permit writes nothing. A
+			// bound permit for a previous registration is inert and no
+			// longer reserves it.
 			if current := prior[i]; current.Permit && !setByHolder(current, holder, key) &&
 				(current.HostBinding == "" || current.HostBinding == binding) {
 				continue
 			}
 			permit := true
-			if _, err := applyDecisionRule(&f, target, action, resource, ruleChange{permit: &permit, by: holder, at: now, why: why, exact: true, questionID: questionID, hostBinding: binding}); err != nil {
+			if _, err := applyDecisionRule(&f, target, action, resource, ruleChange{permit: &permit, by: holder, at: now, why: why, questionID: questionID, hostBinding: binding, repeat: true}); err != nil {
 				return nil, err
 			}
 		}

@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -35,6 +36,7 @@ const answerIdentityDecisionProfile = "rights-decisions@3"
 const previousDecisionProfile = "rights-decisions@2"
 const MaxDecisionBytes = 4 << 20
 const MaxDecisionRules = 4096
+
 // MaxDecisionActions bounds the action names of one operator@1 policy page.
 // The catalogue itself is bounded by MaxDecisionBytes.
 const MaxDecisionActions = 64
@@ -51,8 +53,6 @@ const StampFormat = "2006-01-02T15:04:05.000Z"
 // ErrCatalogueFull reports a registration that would take the operator-registered
 // actions and descriptions past MaxDecisionBytes.
 var ErrCatalogueFull = errors.New("rights: The permissions store is full: registered actions and descriptions use 4 MiB.")
-
-
 
 // actionCost is the encoded size an added registration takes in the file.
 func actionCost(entry registeredAction) int {
@@ -169,6 +169,13 @@ type DecisionPolicy struct {
 	// directory/RPC locks. ErrMetaHolder opts into a current quiet veto;
 	// ErrMetaHolderUnavailable reports unavailable eligibility metadata.
 	MetaHolder func(wire.Subject) error
+	// ResourceFamily, when set, names the family of resources one answer of
+	// the person covers for action: the prefix every resource of that family
+	// starts with, or "" when resource belongs to none. An operator edit with
+	// RuleEdit.Family removes the subject's other rules of the family, so
+	// the person's change covers every form a resource was stored in. It
+	// must only read its arguments. Assign before the policy is shared.
+	ResourceFamily func(action, resource string) string
 	// RefreshMetaHolder, when configured before sharing, refreshes the host's
 	// immutable holder facts at outer admissions. It honors ctx and runs before
 	// policy/Book locks. MetaHolder itself remains a lock-free current read.
@@ -206,6 +213,13 @@ type DecisionPolicy struct {
 	// review of a changed image at subject's path that AppContinues refused.
 	// It runs without the policy CAS held and must not edit the policy.
 	AskChangedProgram func(ctx context.Context, subject wire.Subject, approved string, now AppImage) bool
+	// PinMoved, when set before sharing, learns that the saved pin of
+	// subject's path moved to another image: a re-pin that continues, an
+	// update of OA's own program, or the person's answer to the
+	// changed-program question. image is the path's pin as read after the
+	// move, since calls are unordered. It runs on its own goroutine under
+	// the policy's work admission, never on the deciding caller's.
+	PinMoved func(subject wire.Subject, image string)
 	// Audit receives every rights change before it commits (RIGHTS-R28). Load
 	// sets the file log beside the state file; a host may replace it before
 	// sharing, and nil records nothing.
@@ -233,8 +247,17 @@ type DecisionPolicy struct {
 	changed   []*func() error
 	// lifetime counts admitted saves and their reports.
 	lifetime decisionLifetime
+	// ruleWrites is the observer of rules written from other rules.
+	ruleWrites atomic.Pointer[ruleWriteObserverSlot]
+	// pinFlights runs the rights records decisions save.
+	pinFlights pinFlights
 	// publisherReports tracks decisions that save a move or a binding.
 	publisherReports publisherReports
+	// uncheckedLogged holds the programs whose failed code check was logged.
+	uncheckedLogged sync.Map
+	// signerSettled holds the pins whose signer record was read whole or
+	// repaired (signerSettledKey).
+	signerSettled sync.Map
 	// changeState is a private save-result hook for package tests.
 	changeState func(context.Context, string, int64, func([]byte) ([]byte, error)) error
 	// expiry is the one timer armed for the earliest rule expiry
@@ -326,6 +349,10 @@ func validWhy(v string) bool {
 // read). A path CanonicalProgramPath cannot resolve, including one naming no
 // existing file, comes back unchanged, so a different file still refuses.
 func NormalizeDecisionSubject(s wire.Subject) (wire.Subject, error) {
+	// A maker is never a subject: no rule is written for it or read by it.
+	if identity.IsMaker(s.Program) {
+		return wire.Subject{}, errors.New("rights: a maker is not a subject")
+	}
 	if strings.HasPrefix(s.Program, identity.BoxSubjectPrefix) {
 		if !boundedDecisionString(s.Account, 128) || !identity.ValidBoxSubject(s.Program) {
 			return wire.Subject{}, errors.New("rights: invalid box subject")
@@ -390,7 +417,7 @@ func writableSubject(s wire.Subject) (wire.Subject, error) {
 // (canonicalizeStored); every other stored subject is checked by syntax, with
 // no filesystem call per rule.
 func validStoredSubject(s wire.Subject) bool {
-	return boundedDecisionString(s.Account, 128) && boundedDecisionString(s.Program, 4096) &&
+	return !identity.IsMaker(s.Program) && boundedDecisionString(s.Account, 128) && boundedDecisionString(s.Program, 4096) &&
 		(identity.ValidSubjectProgram(s.Program) || remote.ValidSubjectProgram(s.Program) || identity.ValidBoxSubject(s.Program) || identity.ValidPublisherSubject(s.Program))
 }
 
@@ -962,8 +989,13 @@ func (p *DecisionPolicy) readDecisionAdmitted(ctx context.Context) (file decisio
 			p.logUnavailable("read", failure)
 		}
 	}()
-	ctx, cancel := budget.Within(ctx, DecisionReadBudget, DecisionReadBudget)
-	defer cancel()
+	// A pin flight's own reads take no deadline; every other read keeps its
+	// step's budget.
+	if ctx.Value(pinFlightKey{}) == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = budget.Within(ctx, DecisionReadBudget, DecisionReadBudget)
+		defer cancel()
+	}
 	data, e := p.readDecisionHeld(ctx)
 	if e != nil {
 		return decisionFile{}, "", e
@@ -1202,20 +1234,24 @@ func (p *DecisionPolicy) checkedChange(edit func([]byte) ([]byte, error)) func([
 	}
 }
 
-// ruleChange is one edit of an exact rule. A nil permit revokes. exact compares
-// reason and expiry as well as permit when deciding whether the edit is a no-op.
+// ruleChange is one edit of an exact rule. A nil permit revokes.
 type ruleChange struct {
 	permit      *bool
 	by          wire.Subject
 	at          time.Time
 	ttl         time.Duration
 	why         string
-	exact       bool
 	missing     error
 	questionID  string
 	hostBinding string
 	connect     string
 	connectSlot uint8
+	// family is the resource prefix whose other rules of the subject and
+	// action this change removes; "" removes none.
+	family string
+	// repeat marks the runtime's own write: one that leaves the live rule's
+	// answer unchanged writes nothing.
+	repeat bool
 }
 
 func (p *DecisionPolicy) editDecision(subject wire.Subject, action, resource string, permit *bool) error {
@@ -1429,6 +1465,30 @@ func applyDecisionRule(f *decisionFile, s wire.Subject, action, resource string,
 			matches = append(matches, i)
 		}
 	}
+	if change.family != "" && strings.HasPrefix(resource, change.family) {
+		kept := f.Rules[:0:0]
+		removed := false
+		for _, r := range f.Rules {
+			if r.Action == action && r.Resource != resource && strings.HasPrefix(r.Resource, change.family) && sameTarget(r, s, action, r.Resource, programs) {
+				removed = true
+				continue
+			}
+			kept = append(kept, r)
+		}
+		if removed {
+			f.Rules = kept
+			matches = matches[:0]
+			for i, r := range f.Rules {
+				if sameTarget(r, s, action, resource, programs) {
+					matches = append(matches, i)
+				}
+			}
+			if change.permit == nil && len(matches) == 0 {
+				pruneExpired(f, change.at)
+				return true, nil
+			}
+		}
+	}
 	others := func() []decisionRule {
 		return slices.DeleteFunc(slices.Clone(f.Rules), func(r decisionRule) bool { return sameTarget(r, s, action, resource, programs) })
 	}
@@ -1460,13 +1520,13 @@ func applyDecisionRule(f *decisionFile, s wire.Subject, action, resource string,
 		r.Expires = stamp(change.at.Add(change.ttl))
 	}
 	if len(matches) == 1 {
+		// Every applied edit writes its setter, time and reason, also when
+		// the answer is unchanged, and replaces the rule whole.
 		old := f.Rules[matches[0]]
-		same := old.Permit == r.Permit && old.HostBinding == r.HostBinding && !expired(old, change.at)
-		if change.exact {
-			same = same && old.Why == r.Why && old.Expires == r.Expires && old.Connect == r.Connect
-		}
-		if same {
-			return false, nil
+		if old.Permit == r.Permit && old.HostBinding == r.HostBinding && !expired(old, change.at) {
+			if change.repeat {
+				return false, nil
+			}
 		}
 		f.Rules[matches[0]] = r
 	} else {

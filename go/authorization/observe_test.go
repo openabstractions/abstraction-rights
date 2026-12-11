@@ -153,21 +153,21 @@ func TestPolicyObserveCapacityCancellationAndBounds(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := make(chan error, 16)
-	for i := 0; i < 16; i++ {
+	done := make(chan error, watch.DefaultWaiters)
+	for i := 0; i < watch.DefaultWaiters; i++ {
 		go func() { _, e := op.ObservePolicyContext(ctx, initial.Next, 30000); done <- e }()
 	}
-	waitPolicyObservers(t, h, 16)
+	waitPolicyObservers(t, h, watch.DefaultWaiters)
 	full, err := op.ObservePolicyContext(context.Background(), initial.Next, 0)
 	if err != nil || full.Outcome != wire.PolicyObservationOutcomeUnchanged {
 		t.Fatal("zero wait needs no slot", full, err)
 	}
 	full, err = op.ObservePolicyContext(context.Background(), initial.Next, 1)
-	if err != nil || full.Outcome != wire.PolicyObservationOutcomeUnavailable {
-		t.Fatal(full, err)
+	if err != nil || full.Outcome != wire.PolicyObservationOutcomeUnchanged {
+		t.Fatal("a charged wait takes no slot", full, err)
 	}
 	cancel()
-	for i := 0; i < 16; i++ {
+	for i := 0; i < watch.DefaultWaiters; i++ {
 		select {
 		case e := <-done:
 			if !errors.Is(e, context.Canceled) {

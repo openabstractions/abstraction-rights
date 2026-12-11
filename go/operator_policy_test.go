@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestOperatorPolicyConcurrentRevisionAndReconciliation(t *testing.T) {
@@ -77,11 +78,13 @@ func TestOperatorPolicyConcurrentRevisionAndReconciliation(t *testing.T) {
 	if err != nil || !bytes.Equal(raw, after) {
 		t.Fatal("conflict wrote", err)
 	}
+	// The same answer again restamps its time.
+	reopened.Clock = func() time.Time { return time.Now().Add(clockAhead) }
 	same, err := reopened.EditRule(current.Revision, s, decisionAction, "x", &current.Current.Permit, authorize)
-	if err != nil || same.Outcome != wire.PolicyEditOutcomeApplied || same.Revision != current.Revision {
+	if err != nil || same.Outcome != wire.PolicyEditOutcomeApplied || same.Revision == current.Revision || same.Current == nil || same.Current.Permit != current.Current.Permit {
 		t.Fatal(same, err)
 	}
-	revoked, err := reopened.EditRule(current.Revision, s, decisionAction, "x", nil, authorize)
+	revoked, err := reopened.EditRule(same.Revision, s, decisionAction, "x", nil, authorize)
 	if err != nil || revoked.Outcome != wire.PolicyEditOutcomeApplied || revoked.Current != nil {
 		t.Fatal(revoked, err)
 	}

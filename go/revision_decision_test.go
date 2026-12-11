@@ -198,8 +198,11 @@ func TestRevisionLegacyMigrationAndConfiguration(t *testing.T) {
 			if e = q.EnableRevisionDecisions("owner/v2"); e != nil {
 				t.Fatal(e)
 			}
-			if d := q.DecideForAtLeastRevisionContext(context.Background(), subject, "test/read", "item", observed.ObservedRevision); d.Decision.Outcome != wire.DecisionOutcomeUnavailable {
-				t.Fatal(d)
+			// A new label meets the earlier minimum and observes another
+			// configuration.
+			d := q.DecideForAtLeastRevisionContext(context.Background(), subject, "test/read", "item", observed.ObservedRevision)
+			if observed.ObservedRevision == "" || d.ObservedRevision == "" || d.Decision.Outcome == wire.DecisionOutcomeUnavailable || d.ObservedRevision == observed.ObservedRevision {
+				t.Fatal(d, observed)
 			}
 		})
 	}

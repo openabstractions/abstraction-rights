@@ -90,7 +90,7 @@ func TestOlderProcessKeepsRunningWhileNewerAsks(t *testing.T) {
 	if pin, ok := f.pinOf(t); !ok || pin.Image != buildHash(f.builds["unsigned"]) {
 		t.Fatalf("Ask moved the pin: %+v %v", pin, ok)
 	}
-	if changed, err := f.policy.ResolveChangedProgram(context.Background(), path, buildHash(f.builds["unsigned"]), buildHash(second), true); err != nil || !changed {
+	if changed, err := f.policy.ResolveChangedProgram(context.Background(), path, buildHash(f.builds["unsigned"]), buildHash(second)); err != nil || !changed {
 		t.Fatalf("Allow = %v, %v", changed, err)
 	}
 	if pin, ok := f.pinOf(t); !ok || pin.Image != buildHash(second) {
@@ -119,14 +119,14 @@ func TestOlderSignedProcessDoesNotKeepPathPermits(t *testing.T) {
 	if _, ok := f.pinOf(t); !ok {
 		t.Fatal("the newer image was not pinned")
 	}
-	if !f.policy.imagePinMoved(WithBoundPeer(context.Background(), older), path) {
+	if f.policy.imagePinMoved(WithBoundPeer(context.Background(), older), path) != imagePinMovedOff {
 		t.Fatal("the pin of an unsigned image kept its path's permits for an older signed process")
 	}
 }
 
 func (p *DecisionPolicy) peerStanding(t *testing.T, peer *identity.Peer) ImageStanding {
 	t.Helper()
-	ev, subject, ok := p.PeerImageEvidence(peer)
+	ev, subject, ok := p.PeerImageEvidence(context.Background(), peer)
 	if !ok {
 		return ImageStanding{Outcome: ImageRefused}
 	}

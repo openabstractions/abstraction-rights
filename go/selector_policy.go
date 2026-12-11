@@ -352,6 +352,7 @@ func (p *DecisionPolicy) typedDecisionForBinding(f decisionFile, revision string
 	if binding.preparationNeeded {
 		return wire.DecisionOutcomeUnavailable, false
 	}
+	binding = binding.blocksFirst()
 	check := func(subject wire.Subject) (wire.DecisionOutcome, bool) {
 		collection := selection.Selector.Kind == wire.ResourceSelectorKindAll
 		var outcome wire.DecisionOutcome
@@ -659,10 +660,13 @@ func (p *DecisionPolicy) CheckLegacyOperationContext(ctx context.Context, subjec
 }
 
 func (p *DecisionPolicy) checkLegacyOperationAdmitted(ctx context.Context, subject wire.Subject, req wire.LegacyOperationRequest) wire.Decision {
-	return p.checkLegacyWithImage(ctx, subject, req, nil)
+	return p.checkLegacyWithImage(ctx, subject, req, nil, nil)
 }
 
-func (p *DecisionPolicy) checkLegacyWithImage(ctx context.Context, subject wire.Subject, req wire.LegacyOperationRequest, retained *programImage) wire.Decision {
+// checkLegacyWithImage decides req for subject. retained, when set, is a kept
+// message's sender image; waits then reports a decision that is unavailable
+// only because that image is not the one the path's pin names.
+func (p *DecisionPolicy) checkLegacyWithImage(ctx context.Context, subject wire.Subject, req wire.LegacyOperationRequest, retained *programImage, waits *bool) wire.Decision {
 	if p.deferredNativeDecision(ctx, subject) != nil {
 		return wire.Decision{Outcome: wire.DecisionOutcomeUnavailable}
 	}
@@ -679,17 +683,37 @@ func (p *DecisionPolicy) checkLegacyWithImage(ctx context.Context, subject wire.
 	if e != nil {
 		return wire.Decision{Outcome: wire.DecisionOutcomeUnavailable}
 	}
+	imageOnly, imageWaits := false, false
 	if retained != nil {
 		// Compare against the same snapshot as the grant and any Blocks.
 		binding := ruleSubjectOf(ctx, s)
 		if pin, ok := imagePinOf(f, s); ok && binding.rule == s {
-			binding.imageMoved = retained.digest != pin.Image || retained.size != pin.Size
+			binding.imageMoved = (retained.digest != pin.Image || retained.size != pin.Size) && !p.retainedImageContinues(ctx, f, s, pin, *retained)
+			imageOnly = binding.imageMoved
 			ctx = context.WithValue(ctx, ruleSubjectKey{}, binding)
 		}
 	}
-	out := p.afterMetaPreparation(p.legacyOperationExplained(ctx, f, revision, s, req, p.now()), preparationErr)
+	now := p.now()
+	explained := p.legacyOperationExplained(ctx, f, revision, s, req, now)
+	if imageOnly && explained.Outcome == wire.DecisionOutcomeNotGranted {
+		// A kept message whose only obstacle is an image the pin does not
+		// name waits: its sender's permission decides once the image and
+		// the pin agree. A Block or a missing permit still answers.
+		binding := ruleSubjectOf(ctx, s)
+		binding.imageMoved = false
+		permitsOn := context.WithValue(ctx, ruleSubjectKey{}, binding)
+		if p.legacyOperationExplained(permitsOn, f, revision, s, req, now).Outcome == wire.DecisionOutcomePermitted {
+			explained = legacyExplanation{DecisionExplanation: wire.DecisionExplanation{Outcome: wire.DecisionOutcomeUnavailable}}
+			imageWaits = true
+		}
+	}
+	out := p.afterMetaPreparation(explained, preparationErr)
 	p.logHostBindingMismatch(ctx, s, req, out)
-	return p.decideBoxOwn(ctx, s, req, out.decision())
+	decision := p.decideBoxOwn(ctx, s, req, out.decision())
+	if waits != nil {
+		*waits = imageWaits && decision.Outcome == wire.DecisionOutcomeUnavailable
+	}
+	return decision
 }
 func (p *DecisionPolicy) legacyOperationDecision(ctx context.Context, f decisionFile, revision string, s wire.Subject, req wire.LegacyOperationRequest, now time.Time) wire.Decision {
 	return p.legacyOperationExplained(ctx, f, revision, s, req, now).decision()
@@ -714,6 +738,7 @@ func (p *DecisionPolicy) legacyOperationExplained(ctx context.Context, f decisio
 	if binding.preparationNeeded {
 		return legacyExplanation{DecisionExplanation: wire.DecisionExplanation{Outcome: wire.DecisionOutcomeUnavailable}}
 	}
+	binding = binding.blocksFirst()
 	rule := p.legacyOperationExplainedFor(ctx, f, revision, s, binding.rule, req, now, binding.held, binding.imageMoved)
 	if !binding.held {
 		return rule
@@ -868,4 +893,15 @@ func encodeSelectorState(f decisionFile) ([]byte, error) {
 		return nil, errors.New("rights: selector state byte bound")
 	}
 	return data, nil
+}
+
+// blocksFirst is binding for a decision whose pin could not be saved or whose
+// image could not be read now: only the path's Blocks and action errors
+// decide, and everything else is unavailable.
+func (b ruleSubjectBinding) blocksFirst() ruleSubjectBinding {
+	if !b.pinUnsaved {
+		return b
+	}
+	b.held, b.imageMoved, b.rule = true, true, b.caller
+	return b
 }

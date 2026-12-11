@@ -240,9 +240,21 @@ func TestOperatorCallerProcess(t *testing.T) {
 		return
 	}
 	op := client.NewOperatorWithTransport(listen.FrameClient{Endpoint: endpoint})
+	if hold := os.Getenv("OA_RIGHTS_HOLD"); hold != "" {
+		os.Exit(holdCopyWaits(endpoint, op, hold))
+	}
 	if after := os.Getenv("OA_RIGHTS_OBSERVE_AFTER"); after != "" {
-		page, err := op.ObservePolicyContext(context.Background(), after, 0)
-		if err != nil || page.Outcome.String() != os.Getenv("OA_RIGHTS_WANT") || page.Revision != "" {
+		var wait int64
+		if os.Getenv("OA_RIGHTS_OBSERVE_WAIT") != "" {
+			// A cursor binds its program, so this program reads its own first.
+			own, err := op.ObservePolicyContext(context.Background(), "", 0)
+			if err != nil {
+				os.Exit(6)
+			}
+			after, wait = own.Next, 1
+		}
+		page, err := op.ObservePolicyContext(context.Background(), after, wait)
+		if err != nil || page.Outcome.String() != os.Getenv("OA_RIGHTS_WANT") || (wait == 0 && page.Revision != "") {
 			os.Exit(5)
 		}
 		os.Exit(0)

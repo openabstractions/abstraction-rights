@@ -24,6 +24,20 @@ func WithBoundPeer(ctx context.Context, peer *identity.Peer) context.Context {
 	return context.WithValue(ctx, boundPeerKey{}, peer)
 }
 
+type observedPeerKey struct{}
+
+// WithObservedPeer returns ctx carrying peer, the connected process a
+// decision under ctx is about. A decision reads only its image digest, in
+// place of hashing the program file at the subject's path; peer admits no
+// elevated caller, moves no pin and asks nothing. A nil peer returns ctx
+// unchanged.
+func WithObservedPeer(ctx context.Context, peer *identity.Peer) context.Context {
+	if peer == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, observedPeerKey{}, peer)
+}
+
 // BoundPeer returns the peer WithBoundPeer attached to ctx, or nil.
 func BoundPeer(ctx context.Context) *identity.Peer {
 	if ctx == nil {

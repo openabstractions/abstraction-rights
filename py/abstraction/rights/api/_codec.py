@@ -4942,13 +4942,15 @@ class Refusal(ValueError):
 
 
 class _Reader:
-    __slots__ = ("buf", "pos", "depth", "limit")
+    __slots__ = ("buf", "pos", "depth", "proven", "proven_end", "limit")
 
     def __init__(self, buf):
         self.buf = buf
         self.pos = 0
         self.depth = 0
         self.limit = _DEPTH_LIMIT
+        self.proven = 0
+        self.proven_end = 0
 
     def refuse(self, word):
         return Refusal(word, self.pos)
@@ -12693,9 +12695,9 @@ class Authorization:
     def decide_for_at_least_revision(self, subject: Subject, action: str, resource: str, at_least_revision: str) -> RevisionDecision:
         """Evaluate through the existing explicitly admitted enforcer boundary.
         Empty minimum requests an observation. A nonempty minimum is mandatory:
-        an older or incomparable state refuses unavailable. Unknown method never
-        permits fallback dropping the minimum. Both observations and minima are
-        bounded opaque values, not permission leases."""
+        an older state or one from another epoch refuses unavailable. Unknown
+        method never permits fallback dropping the minimum. Both observations
+        and minima are bounded opaque values, not permission leases."""
         raise NotImplementedError
 
     def list_action_descriptions(self, cursor: str, limit: int) -> DescriptionPage:
@@ -14804,7 +14806,6 @@ def _encode_request_at(v, depth):
     _check_request(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_request(out, v, depth)
-    _decode_request_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -14839,7 +14840,6 @@ def _encode_app_metadata_at(v, depth):
     _check_app_metadata(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_app_metadata(out, v, depth)
-    _decode_app_metadata_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -14874,7 +14874,6 @@ def _encode_hold_metadata_at(v, depth):
     _check_hold_metadata(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_hold_metadata(out, v, depth)
-    _decode_hold_metadata_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -14909,7 +14908,6 @@ def _encode_response_metadata_at(v, depth):
     _check_response_metadata(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_response_metadata(out, v, depth)
-    _decode_response_metadata_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -14944,7 +14942,6 @@ def _encode_subject_at(v, depth):
     _check_subject(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_subject(out, v, depth)
-    _decode_subject_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -14979,7 +14976,6 @@ def _encode_decision_at(v, depth):
     _check_decision(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_decision(out, v, depth)
-    _decode_decision_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15014,7 +15010,6 @@ def _encode_revision_decision_at(v, depth):
     _check_revision_decision(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_revision_decision(out, v, depth)
-    _decode_revision_decision_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15049,7 +15044,6 @@ def _encode_refusal_detail_at(v, depth):
     _check_refusal_detail(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_refusal_detail(out, v, depth)
-    _decode_refusal_detail_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15084,7 +15078,6 @@ def _encode_policy_rule_at(v, depth):
     _check_policy_rule(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_policy_rule(out, v, depth)
-    _decode_policy_rule_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15119,7 +15112,6 @@ def _encode_policy_page_at(v, depth):
     _check_policy_page(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_policy_page(out, v, depth)
-    _decode_policy_page_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15154,7 +15146,6 @@ def _encode_policy_observation_at(v, depth):
     _check_policy_observation(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_policy_observation(out, v, depth)
-    _decode_policy_observation_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15189,7 +15180,6 @@ def _encode_policy_edit_at(v, depth):
     _check_policy_edit(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_policy_edit(out, v, depth)
-    _decode_policy_edit_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15224,7 +15214,6 @@ def _encode_rule_record_at(v, depth):
     _check_rule_record(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_rule_record(out, v, depth)
-    _decode_rule_record_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15259,7 +15248,6 @@ def _encode_rule_read_at(v, depth):
     _check_rule_read(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_rule_read(out, v, depth)
-    _decode_rule_read_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15294,7 +15282,6 @@ def _encode_catalog_entry_at(v, depth):
     _check_catalog_entry(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_catalog_entry(out, v, depth)
-    _decode_catalog_entry_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15329,7 +15316,6 @@ def _encode_action_description_at(v, depth):
     _check_action_description(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_action_description(out, v, depth)
-    _decode_action_description_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15364,7 +15350,6 @@ def _encode_permission_definition_at(v, depth):
     _check_permission_definition(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_permission_definition(out, v, depth)
-    _decode_permission_definition_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15399,7 +15384,6 @@ def _encode_described_action_at(v, depth):
     _check_described_action(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_described_action(out, v, depth)
-    _decode_described_action_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15434,7 +15418,6 @@ def _encode_action_edit_at(v, depth):
     _check_action_edit(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_action_edit(out, v, depth)
-    _decode_action_edit_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15469,7 +15452,6 @@ def _encode_description_edit_at(v, depth):
     _check_description_edit(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_description_edit(out, v, depth)
-    _decode_description_edit_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15504,7 +15486,6 @@ def _encode_description_page_at(v, depth):
     _check_description_page(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_description_page(out, v, depth)
-    _decode_description_page_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15539,7 +15520,6 @@ def _encode_account_default_at(v, depth):
     _check_account_default(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_account_default(out, v, depth)
-    _decode_account_default_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15574,7 +15554,6 @@ def _encode_default_page_at(v, depth):
     _check_default_page(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_default_page(out, v, depth)
-    _decode_default_page_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15609,7 +15588,6 @@ def _encode_compiled_default_at(v, depth):
     _check_compiled_default(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_compiled_default(out, v, depth)
-    _decode_compiled_default_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15644,7 +15622,6 @@ def _encode_compiled_default_page_at(v, depth):
     _check_compiled_default_page(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_compiled_default_page(out, v, depth)
-    _decode_compiled_default_page_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15679,7 +15656,6 @@ def _encode_default_edit_at(v, depth):
     _check_default_edit(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_default_edit(out, v, depth)
-    _decode_default_edit_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15714,7 +15690,6 @@ def _encode_decision_explanation_at(v, depth):
     _check_decision_explanation(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_decision_explanation(out, v, depth)
-    _decode_decision_explanation_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15749,7 +15724,6 @@ def _encode_policy_change_at(v, depth):
     _check_policy_change(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_policy_change(out, v, depth)
-    _decode_policy_change_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15784,7 +15758,6 @@ def _encode_change_request_state_at(v, depth):
     _check_change_request_state(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_change_request_state(out, v, depth)
-    _decode_change_request_state_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15819,7 +15792,6 @@ def _encode_change_request_page_at(v, depth):
     _check_change_request_page(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_change_request_page(out, v, depth)
-    _decode_change_request_page_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15854,7 +15826,6 @@ def _encode_set_rules_change_at(v, depth):
     _check_set_rules_change(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_set_rules_change(out, v, depth)
-    _decode_set_rules_change_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15889,7 +15860,6 @@ def _encode_set_rules_request_at(v, depth):
     _check_set_rules_request(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_set_rules_request(out, v, depth)
-    _decode_set_rules_request_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15924,7 +15894,6 @@ def _encode_set_rules_request_page_at(v, depth):
     _check_set_rules_request_page(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_set_rules_request_page(out, v, depth)
-    _decode_set_rules_request_page_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15959,7 +15928,6 @@ def _encode_permission_key_at(v, depth):
     _check_permission_key(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_permission_key(out, v, depth)
-    _decode_permission_key_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -15994,7 +15962,6 @@ def _encode_resource_selector_at(v, depth):
     _check_resource_selector(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_resource_selector(out, v, depth)
-    _decode_resource_selector_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -16029,7 +15996,6 @@ def _encode_permission_selection_at(v, depth):
     _check_permission_selection(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_permission_selection(out, v, depth)
-    _decode_permission_selection_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -16064,7 +16030,6 @@ def _encode_concrete_resource_at(v, depth):
     _check_concrete_resource(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_concrete_resource(out, v, depth)
-    _decode_concrete_resource_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -16099,7 +16064,6 @@ def _encode_check_batch_request_at(v, depth):
     _check_check_batch_request(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_check_batch_request(out, v, depth)
-    _decode_check_batch_request_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -16134,7 +16098,6 @@ def _encode_batch_decision_at(v, depth):
     _check_batch_decision(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_batch_decision(out, v, depth)
-    _decode_batch_decision_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -16169,7 +16132,6 @@ def _encode_selector_permission_definition_at(v, depth):
     _check_selector_permission_definition(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_selector_permission_definition(out, v, depth)
-    _decode_selector_permission_definition_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -16204,7 +16166,6 @@ def _encode_permission_definition_page_at(v, depth):
     _check_permission_definition_page(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_permission_definition_page(out, v, depth)
-    _decode_permission_definition_page_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -16239,7 +16200,6 @@ def _encode_permission_bundle_definition_at(v, depth):
     _check_permission_bundle_definition(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_permission_bundle_definition(out, v, depth)
-    _decode_permission_bundle_definition_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -16274,7 +16234,6 @@ def _encode_permission_bundle_page_at(v, depth):
     _check_permission_bundle_page(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_permission_bundle_page(out, v, depth)
-    _decode_permission_bundle_page_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -16309,7 +16268,6 @@ def _encode_bundle_expansion_at(v, depth):
     _check_bundle_expansion(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_bundle_expansion(out, v, depth)
-    _decode_bundle_expansion_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -16344,7 +16302,6 @@ def _encode_permission_effect_at(v, depth):
     _check_permission_effect(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_permission_effect(out, v, depth)
-    _decode_permission_effect_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -16379,7 +16336,6 @@ def _encode_selector_rule_at(v, depth):
     _check_selector_rule(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_selector_rule(out, v, depth)
-    _decode_selector_rule_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -16414,7 +16370,6 @@ def _encode_bundle_origin_at(v, depth):
     _check_bundle_origin(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_bundle_origin(out, v, depth)
-    _decode_bundle_origin_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -16449,7 +16404,6 @@ def _encode_selector_rule_record_at(v, depth):
     _check_selector_rule_record(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_selector_rule_record(out, v, depth)
-    _decode_selector_rule_record_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -16484,7 +16438,6 @@ def _encode_selector_rule_page_at(v, depth):
     _check_selector_rule_page(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_selector_rule_page(out, v, depth)
-    _decode_selector_rule_page_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -16519,7 +16472,6 @@ def _encode_selector_rule_read_at(v, depth):
     _check_selector_rule_read(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_selector_rule_read(out, v, depth)
-    _decode_selector_rule_read_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -16554,7 +16506,6 @@ def _encode_selector_edit_at(v, depth):
     _check_selector_edit(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_selector_edit(out, v, depth)
-    _decode_selector_edit_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -16589,7 +16540,6 @@ def _encode_selector_rule_key_at(v, depth):
     _check_selector_rule_key(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_selector_rule_key(out, v, depth)
-    _decode_selector_rule_key_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -16624,7 +16574,6 @@ def _encode_selector_rules_edit_at(v, depth):
     _check_selector_rules_edit(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_selector_rules_edit(out, v, depth)
-    _decode_selector_rules_edit_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -16659,7 +16608,6 @@ def _encode_selector_rules_result_at(v, depth):
     _check_selector_rules_result(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_selector_rules_result(out, v, depth)
-    _decode_selector_rules_result_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -16694,7 +16642,6 @@ def _encode_legacy_operation_request_at(v, depth):
     _check_legacy_operation_request(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_legacy_operation_request(out, v, depth)
-    _decode_legacy_operation_request_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 

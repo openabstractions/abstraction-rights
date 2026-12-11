@@ -1,0 +1,53 @@
+// Copy this file into openabstractions-flat/abstraction-rights/go of a
+// detached worktree at 5cb45882b3 and run
+//   go test . -run TestPrint090CodexRights -count=1
+// It writes decisions-090.json (moved to testdata/codex-090; the writer's
+// account and program are then replaced by neutral values) with 0.9.0's own rights writer:
+// the permissions a person gave Codex and Claude toward each other there.
+package rights
+
+import (
+	"os"
+	"testing"
+
+	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+)
+
+func TestPrint090CodexRights(t *testing.T) {
+	const account = "S-1-5-21-1000000000-1000000000-1000000000-1001"
+	const folder = `C:\Users\person\AppData\Local\OpenAbstractions\agents\`
+	codex := wire.Subject{Account: account, Program: folder + "oa-codex-integration.exe"}
+	claude := wire.Subject{Account: account, Program: folder + "oa-claude-integration.exe"}
+	const message = "abstraction.facade/application.message"
+	const start = "abstraction.facade/application.message_start"
+	const fullTools = "abstraction.facade/application.message_full_tools"
+	const retain = "abstraction.facade/application.message_retain"
+	path := t.TempDir() + `\decisions.json`
+	p, err := LoadDecisionPolicy(path, []string{message, start, fullTools, retain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []struct {
+		s        wire.Subject
+		action   string
+		resource string
+		permit   bool
+	}{
+		{codex, message, "app:oa-claude-integration", true},
+		{claude, message, "app:oa-codex-integration", true},
+		{claude, start, "app:oa-codex-integration/start:" + "4c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d", true},
+		{codex, fullTools, "app:oa-claude-integration", true},
+		{codex, retain, "app:oa-claude-integration", false},
+	} {
+		if err := p.Set(r.s, r.action, r.resource, r.permit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("decisions-090.json", raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

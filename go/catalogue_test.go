@@ -250,8 +250,19 @@ func TestRuleExpiryAndProvenance(t *testing.T) {
 	if r := *read.Record; r.SetBy != operator || r.SetAt != "2026-09-15T08:00:00.000Z" || r.Why != "session" || r.Expires != "2026-09-15T09:00:00.000Z" {
 		t.Fatal(r)
 	}
-	if same, err := p.ChangeRule(grant.Revision, s, decisionAction, "x", RuleEdit{Permit: &permit, By: operator}, allow); err != nil || same.Revision != grant.Revision {
-		t.Fatal("unexpired same-permit SetRule wrote", same, err)
+	// The same answer again restamps its reason; without a lifetime it is
+	// permanent.
+	same, err := p.ChangeRule(grant.Revision, s, decisionAction, "x", RuleEdit{Permit: &permit, By: operator}, allow)
+	if err != nil || same.Outcome != wire.PolicyEditOutcomeApplied || same.Revision == grant.Revision {
+		t.Fatal("unexpired same-permit SetRule did not restamp", same, err)
+	}
+	if r := p.ReadRule(s, decisionAction, "x"); r.Record == nil || r.Record.Why != "" || r.Record.Expires != "" {
+		t.Fatal("restamp kept the earlier rule", r)
+	}
+	// An exact answer with a lifetime sets the expiry again.
+	grant, err = p.ChangeRule(same.Revision, s, decisionAction, "x", RuleEdit{Permit: &permit, By: operator, TTL: time.Hour, Why: "session", Exact: true}, allow)
+	if err != nil || grant.Outcome != wire.PolicyEditOutcomeApplied {
+		t.Fatal(grant, err)
 	}
 	*now = now.Add(time.Hour)
 	if d := p.Decide(s, decisionAction, "x"); d.Outcome != wire.DecisionOutcomeNotGranted {
