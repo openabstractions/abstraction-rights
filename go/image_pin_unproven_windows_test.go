@@ -5,7 +5,9 @@ package rights
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
+	"strings"
 	"testing"
 
 	identity "github.com/openabstractions/abstraction-identity"
@@ -79,7 +81,8 @@ func TestACheckedImageOfAnotherSignerStillAsks(t *testing.T) {
 // holds, a file that changed while it was read. Every other reading that
 // could not be used keeps the permits off.
 func TestUnprovenImageAnswers(t *testing.T) {
-	p := &DecisionPolicy{}
+	var logged strings.Builder
+	p := &DecisionPolicy{Logger: slog.New(slog.NewTextHandler(&logged, nil))}
 	s := wire.Subject{Account: "account", Program: `C:\Apps\Chat.exe`}
 	read := programImage{digest: "ab", size: 1}
 	for _, tc := range []struct {
@@ -99,6 +102,9 @@ func TestUnprovenImageAnswers(t *testing.T) {
 		if got := p.unprovenImage(s, tc.observer, tc.observed); got != tc.want {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
+	}
+	if !strings.Contains(logged.String(), "image could not be read; its permits are off for this call") {
+		t.Errorf("a reading that turns the permits off is not logged:\n%s", logged.String())
 	}
 }
 

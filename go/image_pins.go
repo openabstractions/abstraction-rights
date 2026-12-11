@@ -901,6 +901,11 @@ func unprovenCauseOf(observed imageObservation) unprovenCause {
 func (p *DecisionPolicy) unprovenImage(s wire.Subject, _ *identity.Peer, observed imageObservation) imagePinState {
 	cause := unprovenCauseOf(observed)
 	if !cause.passing() {
+		if p.Logger != nil {
+			if _, logged := p.uncheckedLogged.LoadOrStore(uncheckedLogKey{pinFlightName("pin", s), cause}, true); !logged {
+				p.Logger.Warn("rights: a program's image could not be read; its permits are off for this call", "program", s.Program, "cause", cause.String())
+			}
+		}
 		return imagePinMovedOff
 	}
 	if p.Logger != nil {

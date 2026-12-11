@@ -2,6 +2,7 @@ package rights
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -41,6 +42,18 @@ func holdUnreadable(t *testing.T, path string) (release func(), live func() bool
 		return syscall.GetFileInformationByHandle(h, &info) == nil && fileIndex(info) == want
 	}
 	return release, live
+}
+
+// denyRead denies everyone the content of path until the returned release
+// runs.
+func denyRead(t *testing.T, path string) (release func()) {
+	t.Helper()
+	if out, err := exec.Command("icacls", path, "/deny", "*S-1-1-0:(RD)").CombinedOutput(); err != nil {
+		t.Fatalf("icacls deny: %v: %s", err, out)
+	}
+	release = func() { exec.Command("icacls", path, "/reset").Run() }
+	t.Cleanup(release)
+	return release
 }
 
 // fileIndexOf is the volume and file index of the file name names.
@@ -107,7 +120,33 @@ func TestUnreadSignerRecordMovesNoMakerPin(t *testing.T) {
 	release, live := holdUnreadable(t, p.imageSignersPath())
 	if f, err := os.Open(p.imageSignersPath()); err == nil {
 		f.Close()
-		t.Fatal("the signer record held without sharing still opens for reading")
+		stillHeld := live()
+		// Tells a hold that ended early from a volume that lets a held
+		// file open.
+		control := filepath.Join(filepath.Dir(p.imageSignersPath()), "control.json")
+		if err := os.WriteFile(control, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		holdUnreadable(t, control)
+		c, controlErr := os.Open(control)
+		if controlErr == nil {
+			c.Close()
+		}
+		again, againErr := os.Open(p.imageSignersPath())
+		if againErr == nil {
+			again.Close()
+		}
+		if !stillHeld || againErr != nil || controlErr != nil {
+			t.Fatalf("the signer record held without sharing still opens for reading; hold still open: %v; second open: %v; open of another held file: %v", stillHeld, againErr, controlErr)
+		}
+		// This machine opens every file held without sharing. A denied
+		// read leaves the record just as unread.
+		release()
+		release, live = denyRead(t, p.imageSignersPath()), func() bool { return true }
+		if f, err := os.Open(p.imageSignersPath()); err == nil {
+			f.Close()
+			t.Skip("this account opens files held without sharing and files that deny it")
+		}
 	}
 	if _, err := p.ReadPin(t.Context(), s, ""); err == nil {
 		if !live() {
