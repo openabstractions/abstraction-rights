@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"time"
 
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
@@ -21,7 +22,7 @@ func (c *Operator) RequestChangeContext(ctx context.Context, change wire.PolicyC
 	if waitMS < 0 || waitMS > 30000 || (change.ExpectedRevision != "" && !boundedOperatorString(change.ExpectedRevision, 128)) {
 		return wire.ChangeRequestState{}, errors.New("rights: invalid change request")
 	}
-	result, err := wire.NewAuthorizationOperatorClient(c.transport.WithContext(ctx)).RequestChange(change, waitMS)
+	result, err := c.changeRequestClient(ctx, waitMS).RequestChange(change, waitMS)
 	if err != nil {
 		return wire.ChangeRequestState{}, err
 	}
@@ -37,7 +38,7 @@ func (c *Operator) ObserveChangeRequestContext(ctx context.Context, id string, w
 	if waitMS < 0 || waitMS > 30000 || !boundedOperatorString(id, 128) {
 		return wire.ChangeRequestState{}, errors.New("rights: invalid change request observation")
 	}
-	result, err := wire.NewAuthorizationOperatorClient(c.transport.WithContext(ctx)).ObserveChangeRequest(id, waitMS)
+	result, err := c.changeRequestClient(ctx, waitMS).ObserveChangeRequest(id, waitMS)
 	if err != nil {
 		return wire.ChangeRequestState{}, err
 	}
@@ -48,6 +49,14 @@ func (c *Operator) ObserveChangeRequestContext(ctx context.Context, id string, w
 		return wire.ChangeRequestState{}, errors.New("rights: mismatched change request")
 	}
 	return result, nil
+}
+
+// A waiting call's transport limit grows by its observation interval, as the
+// other observe clients do (listen.FrameClient.WithWait). The caller's
+// context deadline, when it has one, remains the whole budget.
+func (c *Operator) changeRequestClient(ctx context.Context, waitMS int64) *wire.AuthorizationOperatorClient {
+	transport := c.transport.WithWait(time.Duration(waitMS) * time.Millisecond)
+	return wire.NewAuthorizationOperatorClient(transport.WithContext(ctx))
 }
 
 // ListChangeRequestsContext lists the requests this program made that the

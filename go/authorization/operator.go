@@ -124,12 +124,21 @@ func (r *operatorReceiver) ApplyFirstUseAllow(expected, id string) (wire.PolicyE
 	return result, nil
 }
 
+// boxedOperator reports a caller inside an OA box (identity ID-O1), by its
+// kernel-proven token or its subject. A box is never an actor (RIGHTS-B1):
+// operator@1 and operator@2 refuse it before the composed operator check,
+// whatever any rule names (box admission ruling §3 condition 2).
+func boxedOperator(subject wire.Subject, peer *identity.Peer) bool {
+	_, boxed := identity.BoxSubjectOf(peer)
+	return boxed || identity.ValidOneBoxSubject(subject.Program)
+}
+
 func (r *operatorReceiver) authorize() (wire.Subject, error) {
 	if err := r.ctx.Err(); err != nil {
 		return wire.Subject{}, err
 	}
 	subject, peer, err := r.caller()
-	if err != nil || subject.Account != r.host.owner || r.host.operator == nil {
+	if err != nil || subject.Account != r.host.owner || r.host.operator == nil || boxedOperator(subject, peer) {
 		return wire.Subject{}, ErrOperatorForbidden
 	}
 	if err = r.host.operator(r.ctx, peer); err != nil {
@@ -148,7 +157,7 @@ func (r *operatorReceiver) ListPolicy(cursor string, limit int64) (wire.PolicyPa
 	if limit < 1 || limit > 64 || len(cursor) > 256 || !utf8.ValidString(cursor) {
 		return policyPageRefusal(wire.PolicyPageOutcomeInvalid), nil
 	}
-	snapshot, err := r.host.policy.OperatorSnapshot()
+	snapshot, err := r.host.policy.OperatorPageSnapshot()
 	if err != nil {
 		return policyPageRefusal(wire.PolicyPageOutcomeUnavailable), nil
 	}
@@ -336,6 +345,21 @@ func (r *operatorReceiver) ListDefaults() (wire.DefaultPage, error) {
 		return refusal(operatorPageError(err)), nil
 	}
 	return wire.DefaultPage{Outcome: wire.PolicyPageOutcomePage, Revision: revision, Defaults: defaults}, nil
+}
+
+// ListCompiledDefaults uses the same operator authorization as ListDefaults.
+func (r *operatorReceiver) ListCompiledDefaults() (wire.CompiledDefaultPage, error) {
+	refusal := func(err error) wire.CompiledDefaultPage {
+		return wire.CompiledDefaultPage{Outcome: operatorPageError(err), Defaults: []wire.CompiledDefault{}}
+	}
+	if _, err := r.authorize(); err != nil {
+		return refusal(err), nil
+	}
+	defaults := r.host.policy.CompiledDefaults()
+	if _, err := r.authorize(); err != nil {
+		return refusal(err), nil
+	}
+	return wire.CompiledDefaultPage{Outcome: wire.PolicyPageOutcomePage, Defaults: defaults}, nil
 }
 
 // SetDefault turns one configured default on or off, recording the operator

@@ -4,7 +4,7 @@ import (
 	"context"
 	identity "github.com/openabstractions/abstraction-identity"
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	"strings"
 	"testing"
 )
@@ -21,7 +21,7 @@ func TestRemoteSubjectNativeRelayRequiresDesignatedEnforcer(t *testing.T) {
 			var enforcer AuthorizeEnforcer
 			if mode != "nil" {
 				enforcer = func(_ context.Context, peer *identity.Peer, a, r string) bool {
-					caller, e := client.SubjectFromPeer(peer)
+					caller, e := enforce.SubjectFromPeer(peer)
 					return mode == "permit" && e == nil && caller == native && a == action && r == "content"
 				}
 			}

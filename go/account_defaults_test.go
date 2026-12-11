@@ -114,6 +114,11 @@ func TestAccountDefaultsPermitAProgramWithoutRules(t *testing.T) {
 		if got := decide(t, p, remote, c.action, c.resource); got != wire.DecisionOutcomeNotGranted {
 			t.Errorf("remote %s on %s = %s, want not_granted", c.action, c.resource, got)
 		}
+		// RIGHTS-B1: a box of the same account receives no default.
+		boxed := wire.Subject{Account: s.Account, Program: "box:app/0123456789abcdef"}
+		if got := decide(t, p, boxed, c.action, c.resource); got != wire.DecisionOutcomeNotGranted {
+			t.Errorf("box %s on %s = %s, want not_granted", c.action, c.resource, got)
+		}
 	}
 	for _, c := range []struct{ action, resource string }{
 		{ActionJobSubmit, "job:inference"},

@@ -41,6 +41,8 @@ func TestPolicyReadFollowsTheCallersDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer syscall.CloseHandle(blocked)
+	// A change the writer is still making ends the hold on the settled state.
+	f.p.held.drop()
 	ctx, cancel = context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	start = time.Now()

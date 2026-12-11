@@ -26,6 +26,15 @@ func pairingRules(t *testing.T, p *DecisionPolicy, account string) []wire.Policy
 			t.Fatal(err)
 		}
 	}
+	p.CurrentHostBinding = func(name string) (string, bool) {
+		if name == "chosen" {
+			return "fixture-host-binding", true
+		}
+		return "", true
+	}
+	if err := p.AdoptHostBindings(t.Context(), map[string]string{"chosen": "fixture-host-binding"}); err != nil {
+		t.Fatal(err)
+	}
 	return rules
 }
 
@@ -61,6 +70,7 @@ func TestRemotePairingAtomicProofAndRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	restarted.CurrentHostBinding = f.p.CurrentHostBinding
 	if ok, err := restarted.AppliedFirstUseAllow(operatorQ1); err != nil || !ok {
 		t.Fatalf("lost reply proof: %v %v", ok, err)
 	}
@@ -68,6 +78,21 @@ func TestRemotePairingAtomicProofAndRevocation(t *testing.T) {
 	result, err = restarted.ApplyRemotePairingAllowContext(context.Background(), snapshot.Revision, rules, edit, operatorQ1, []string{operatorQ1}, func() error { return nil })
 	if err != nil || result.Outcome != wire.PolicyEditOutcomeConflict || restarted.Decide(rules[1].Subject, rules[1].Action, rules[1].Resource).Outcome != wire.DecisionOutcomeNotGranted {
 		t.Fatalf("replay restored revoked member: %+v %v", result, err)
+	}
+}
+
+func TestRemotePairingRequiresCurrentHostBinding(t *testing.T) {
+	f := newMetaFixture(t)
+	rules := pairingRules(t, f.p, f.panel.Account)
+	f.p.CurrentHostBinding = func(string) (string, bool) { return "", false }
+	before := hostDecisionBytes(t, f.p)
+	yes := true
+	result, err := f.p.ApplyRemotePairingAllowContext(t.Context(), f.revision(t), rules, RuleEdit{Permit: &yes, By: f.panel}, operatorQ1, []string{operatorQ1}, func() error { return nil })
+	if result.Outcome != wire.PolicyEditOutcomeUnavailable || !errors.Is(err, errHostBindingUnavailable) {
+		t.Fatalf("pairing without a checked current host: %+v %v", result, err)
+	}
+	if !bytes.Equal(before, hostDecisionBytes(t, f.p)) {
+		t.Fatal("an unavailable host binding changed the pairing effect or receipt")
 	}
 }
 
@@ -138,7 +163,7 @@ func TestRemotePairingAdmissionAndCommitRefusals(t *testing.T) {
 			runs := 0
 			authorize := func() error {
 				runs++
-				if mode == "native" || mode == "moved" && runs == 2 {
+				if mode == "native" {
 					return errors.New("current native approval withdrawn")
 				}
 				if mode == "cancel" {
@@ -153,9 +178,10 @@ func TestRemotePairingAdmissionAndCommitRefusals(t *testing.T) {
 			after, _ := os.ReadFile(f.p.path)
 			want := original
 			if mode == "moved" {
+				// The edit runs once and names the writer outside the lock.
 				want = competing
-				if runs != 2 {
-					t.Fatalf("authorization retry count %d", runs)
+				if runs != 1 || !errors.Is(err, ErrDecisionWrittenOutsideLock) {
+					t.Fatalf("authorization ran %d times: %v", runs, err)
 				}
 			}
 			if result.Outcome == wire.PolicyEditOutcomeApplied || !bytes.Equal(after, want) {

@@ -1,14 +1,129 @@
 package rights
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
+
+func TestGroupedRightsIntakeOwnsPreparationAndReport(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		firstUse bool
+	}{{name: "grouped edit"}, {name: "first use", firstUse: true}} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newMetaFixture(t)
+			if err := f.p.RegisterAction(pairedWrite); err != nil {
+				t.Fatal(err)
+			}
+			before := f.revision(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			preparing, proceed := make(chan struct{}), make(chan struct{})
+			var preparationStarted atomic.Bool
+			f.p.RefreshMetaHolder = func(ctx context.Context) error {
+				if !preparationStarted.CompareAndSwap(false, true) {
+					return errors.New("unexpected additional preparation")
+				}
+				close(preparing)
+				select {
+				case <-proceed:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			if err := f.p.ConfigurePermitAdmission(pairedWrite, func(context.Context, wire.Subject, wire.PermissionSelection) (func() error, error) {
+				return func() error { return nil }, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			reporting, reported := make(chan struct{}), make(chan struct{})
+			var reportStarted atomic.Bool
+			remove := f.p.OnChangeChecked(func() error {
+				if !reportStarted.CompareAndSwap(false, true) {
+					return errors.New("unexpected additional report")
+				}
+				close(reporting)
+				select {
+				case <-reported:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+			defer remove()
+			apply := func(id string, authorize func() error) (wire.PolicyEdit, error) {
+				permit := true
+				edit := RuleEdit{Permit: &permit, By: f.panel, Exact: true}
+				rules := pairedBatch(f)
+				if test.firstUse {
+					return f.p.ApplyFirstUseAllow(ctx, before, rules, edit, id, []string{id}, authorize)
+				}
+				return f.p.ChangeRulesContext(ctx, before, rules, edit, authorize)
+			}
+			result := make(chan error, 1)
+			go func() {
+				edit, err := apply(operatorQ1, func() error { return nil })
+				if err == nil && edit.Outcome != wire.PolicyEditOutcomeApplied {
+					err = errors.New("the already admitted grouped edit did not apply")
+				}
+				result <- err
+			}()
+			select {
+			case <-preparing:
+			case <-ctx.Done():
+				t.Fatal("the grouped edit did not start preparing")
+			}
+			f.p.lifetime.mu.Lock()
+			active := f.p.lifetime.work.active
+			f.p.lifetime.mu.Unlock()
+			if active != 1 {
+				t.Fatalf("work admissions during preparation = %d, want one", active)
+			}
+			drained := f.p.lifetime.sealWork()
+			late, err := apply(operatorQ2, func() error { return errors.New("late edit reached the save") })
+			if late.Outcome != wire.PolicyEditOutcomeUnavailable || !errors.Is(err, errDecisionPolicyClosing) {
+				t.Fatalf("late grouped edit = %v, %v", late.Outcome, err)
+			}
+			close(proceed)
+			select {
+			case <-reporting:
+			case <-ctx.Done():
+				t.Fatal("the grouped edit did not start reporting")
+			}
+			assertDecisionLifetimeDrained(t, drained, false)
+			close(reported)
+			select {
+			case err := <-result:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("the grouped edit did not finish")
+			}
+			assertDecisionLifetimeDrained(t, drained, true)
+			for _, rule := range pairedBatch(f) {
+				read := f.p.ReadRule(rule.Subject, rule.Action, rule.Resource)
+				if read.Record == nil || !read.Record.Rule.Permit {
+					t.Fatalf("grouped member was not saved: %s", rule.Action)
+				}
+			}
+			for _, id := range []string{operatorQ1, operatorQ2} {
+				want := id == operatorQ1 && test.firstUse
+				if applied, err := f.p.AppliedFirstUseAllow(id); err != nil || applied != want {
+					t.Fatalf("receipt %s = %t, %v, want %t", id, applied, err, want)
+				}
+			}
+		})
+	}
+}
 
 func TestGroupedRulesAcceptSameFileAliases(t *testing.T) {
 	f := newMetaFixture(t)

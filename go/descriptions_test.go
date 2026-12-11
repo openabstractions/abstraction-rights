@@ -41,7 +41,7 @@ func TestPublishedDescriptionPreservesRulesReceiptsAndAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before.Profile = completedAnswerDecisionProfile
+	before.Profile, before.AuditHead = completedAnswerDecisionProfile, nil
 	before.Descriptions = nil
 	before.AppliedOperatorAnswers = []string{strings.Repeat("a", 32)}
 	before.Rules[0].Expires = stamp(now.Add(time.Hour))

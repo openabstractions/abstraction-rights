@@ -50,7 +50,12 @@ func describedAction(f decisionFile, action string) wire.DescribedAction {
 // DescriptionSnapshot exposes published metadata and catalogue names, with no
 // rules. The service supplies receiving admission and continuation boundaries.
 func (p *DecisionPolicy) DescriptionSnapshot(ctx context.Context) (string, []wire.DescribedAction, error) {
-	f, revision, err := p.readDecisionContext(ctx)
+	finish := p.lifetime.beginRead()
+	if finish == nil {
+		return "", nil, errDecisionPolicyClosing
+	}
+	defer finish()
+	f, revision, err := p.readDecisionAdmitted(ctx)
 	if err != nil {
 		return "", nil, err
 	}
@@ -64,6 +69,11 @@ func (p *DecisionPolicy) DescriptionSnapshot(ctx context.Context) (string, []wir
 // PublishAction registers/corrects metadata under operator authority. Its state
 // replacement preserves all existing rules and completed-answer receipts.
 func (p *DecisionPolicy) PublishAction(expected string, description wire.ActionDescription, by wire.Subject, authorize func() error) (wire.DescriptionEdit, error) {
+	work := p.lifetime.beginWork()
+	if work == nil {
+		return wire.DescriptionEdit{Outcome: wire.ActionEditOutcomeUnavailable}, errDecisionPolicyClosing
+	}
+	defer work.finish()
 	description, err := NormalizeActionDescription(description)
 	if err != nil || !boundedDecisionString(expected, 128) {
 		return wire.DescriptionEdit{Outcome: wire.ActionEditOutcomeInvalid}, nil
@@ -87,7 +97,7 @@ func (p *DecisionPolicy) PublishAction(expected string, description wire.ActionD
 			result.Current = &item
 		}
 	}
-	err = p.change(func(data []byte) ([]byte, error) {
+	err = p.changeAdmitted(context.Background(), func(data []byte) ([]byte, error) {
 		result = wire.DescriptionEdit{}
 		if err := authorize(); err != nil {
 			return nil, err
@@ -107,8 +117,17 @@ func (p *DecisionPolicy) PublishAction(expected string, description wire.ActionD
 			capture(f)
 			return nil, noWrite
 		}
-		if !slices.Contains(p.catalogue(f), description.Action) {
-			if len(p.catalogue(f)) >= MaxDecisionActions {
+		if index < 0 && len(f.Descriptions) >= maxRetainedDecisionActions {
+			result = wire.DescriptionEdit{Outcome: wire.ActionEditOutcomeExhausted}
+			return nil, noWrite
+		}
+		catalogue := p.catalogue(f)
+		if !slices.Contains(catalogue, description.Action) {
+			if slices.Contains(p.installationActions, description.Action) {
+				result = wire.DescriptionEdit{Outcome: wire.ActionEditOutcomeInvalid}
+				return nil, noWrite
+			}
+			if p.actionCatalogueFull(catalogue) {
 				result.Outcome = wire.ActionEditOutcomeExhausted
 				return nil, noWrite
 			}

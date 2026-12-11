@@ -37,6 +37,10 @@ const MaxDecisionBytes = 4 << 20
 const MaxDecisionRules = 4096
 const MaxDecisionActions = 64
 
+// A policy can retain an earlier full catalogue beside this runtime's
+// installation actions. Only the operator@1 projection uses the wire bound.
+const maxRetainedDecisionActions = 2 * MaxDecisionActions
+
 // MaxRuleTTL bounds a rule's expiry after its edit time.
 const MaxRuleTTL = 365 * 24 * time.Hour
 
@@ -50,15 +54,16 @@ const StampFormat = "2006-01-02T15:04:05.000Z"
 var ErrCatalogueFull = errors.New("rights: catalogue holds the maximum number of actions")
 
 type decisionRule struct {
-	Subject    wire.Subject `json:"subject"`
-	Action     string       `json:"action"`
-	Resource   string       `json:"resource"`
-	Permit     bool         `json:"permit"`
-	SetBy      wire.Subject `json:"set_by"`
-	SetAt      string       `json:"set_at"`
-	Why        string       `json:"why,omitempty"`
-	Expires    string       `json:"expires,omitempty"`
-	QuestionID string       `json:"answer_question_id,omitempty"`
+	Subject     wire.Subject `json:"subject"`
+	Action      string       `json:"action"`
+	Resource    string       `json:"resource"`
+	Permit      bool         `json:"permit"`
+	SetBy       wire.Subject `json:"set_by"`
+	SetAt       string       `json:"set_at"`
+	Why         string       `json:"why,omitempty"`
+	Expires     string       `json:"expires,omitempty"`
+	QuestionID  string       `json:"answer_question_id,omitempty"`
+	HostBinding string       `json:"host_binding,omitempty"`
 }
 type registeredAction struct {
 	Action string       `json:"action"`
@@ -76,12 +81,21 @@ type decisionFile struct {
 	BundleOrigins          []storedBundleOrigin   `json:"bundle_origins,omitempty"`
 	AppliedTypedAnswers    []string               `json:"applied_typed_answers,omitempty"`
 	DefaultSwitches        []defaultSwitch        `json:"default_switches,omitempty"`
+	// PublisherBindings are the paths whose rules a publisher subject took
+	// over and the install roots that subject's programs run from
+	// (RIGHTS-A8).
+	PublisherBindings []publisherBinding `json:"publisher_bindings,omitempty"`
+	// AuditHead is the audit chain's last entry, committed with the state it
+	// records (ruling 49.2). Like Order it is no part of the revision.
+	AuditHead *AuditHead `json:"audit_head,omitempty"`
 }
 
 // profileVersion is the version of a readable decision profile, 0 for any
 // other spelling.
 func profileVersion(profile string) int {
 	switch profile {
+	case hostDecisionProfile:
+		return 9
 	case orderedDecisionProfile:
 		return 8
 	case DecisionProfile:
@@ -108,6 +122,7 @@ type DecisionPolicy struct {
 	revisionConfigurationDigest string
 	path                        string
 	seed                        []string
+	installationActions         []string
 	native                      wire.Subject
 	// Clock supplies service time for provenance and expiry. Nil uses time.Now.
 	// Assign before the policy is shared.
@@ -120,6 +135,11 @@ type DecisionPolicy struct {
 	// installation has created the file, so a removed file never reads as an
 	// empty policy. Assign before the policy is shared.
 	StateRequired bool
+	// CurrentHostBinding reads the runtime's current serving host binding.
+	// An empty binding with ok true means the host is absent. False means
+	// the view is unavailable. Assign before sharing; callbacks must only
+	// read the published snapshot, including during writes under the CAS.
+	CurrentHostBinding func(name string) (binding string, ok bool)
 	// MetaHolder, when set, refuses a program as the holder of a class-scoped
 	// meta-rule (RIGHTS-R16). A host names its operator programs here, and
 	// any other program whose own rules optional cleanup must never take; the
@@ -143,27 +163,66 @@ type DecisionPolicy struct {
 	defaults        []AccountDefault
 	defaultAccount  string
 	defaultExcluded func(wire.Subject) bool
+	// boxOwn maps each box application ConfigureBoxOwn set to its proof.
+	boxOwn map[string]func(context.Context, wire.Subject) bool
 	// stored holds stored programs' file identities for decisions, and
 	// decoded the last state read.
 	stored  storedKeys
 	decoded decodedState
+	// held is the state's bytes as last read (decision_held.go).
+	held heldDecision
+	// OwnPublisher, when set before sharing, names the publisher of OA's own
+	// programs, whose peers keep their path subjects (RIGHTS-A8). Nil reads
+	// the signature of the service's own program once.
+	OwnPublisher func() (identity.Publisher, bool)
+	// Audit receives every rights change before it commits (RIGHTS-R28). Load
+	// sets the file log beside the state file; a host may replace it before
+	// sharing, and nil records nothing.
+	Audit AuditLog
+	// BeforeRemoval records exact legacy permits whose targets lose their last
+	// rule, including covered publisher paths and cleared expired permits.
+	// Assign before sharing the policy. It runs after audit and before save,
+	// under the rights file lock. It only uses the host's receipt store and
+	// must never call the policy or its observers. The save can still fail.
+	BeforeRemoval func(context.Context, []wire.PolicyRule)
+	// integrityPath is the interim check's record (integrity.go), set by
+	// UseIntegrityRecord. Empty turns the check off.
+	integrityPath string
+
+	ownMu      sync.Mutex
+	ownRead    bool
+	own        identity.Publisher
+	ownOK      bool
+	publishers publisherMemory
 	// changed holds the functions OnChange added, each called after every
-	// committed change; changedMu guards the slice, never a call.
+	// committed change and at every rule's expiry; changedMu guards the
+	// slice, never a call.
 	changedMu sync.Mutex
 	changed   []*func() error
+	// lifetime counts admitted saves and their reports.
+	lifetime decisionLifetime
+	// publisherReports tracks decisions that save a move or a binding.
+	publisherReports publisherReports
+	// changeState is a private save-result hook for package tests.
+	changeState func(context.Context, string, int64, func([]byte) ([]byte, error)) error
+	// expiry is the one timer armed for the earliest rule expiry
+	// (decision_expiry.go).
+	expiry expiryClock
 }
 
-// OnChange adds changed, called after every change this policy commits, a
-// revoke, Block, removal, switch or grant alike, before the edit returns
-// (RIGHTS-R23). Each owner that keeps something alive under a decision adds
+// OnChange adds changed, called after a policy save. An ordinary edit, such
+// as a revoke, Block, removal, switch or grant, waits for its own report
+// before returning (RIGHTS-R23). Each owner that keeps something alive adds
 // its own function to end what a revoked rule kept: the resource service's
 // leases, inference's running operations. The functions run in the order they
-// were added, on the editing caller's goroutine, and must not edit this
-// policy. A rule that expires commits nothing: whoever keeps something under a
-// rule also decides it again on a clock. The returned function removes
-// changed for every change committed after it returns; it does not wait for a
-// call already running, so an owner that closes after removing its function
-// tolerates one last call. A nil changed adds nothing.
+// were added and must not edit this policy. Each edit starts a reporting
+// round on its own goroutine. A rule expiry starts a round on the timer's
+// goroutine. A decision's publisher save starts a separate report. A
+// publisher save during a round can make the report repeat all callbacks,
+// up to eight rounds. Callbacks run in order even when an earlier one fails.
+// The returned function removes changed from future rounds. An owner that
+// closes after removing its function tolerates an already captured call.
+// A nil changed or a call after Close starts returns an empty remove function.
 func (p *DecisionPolicy) OnChange(changed func()) (remove func()) {
 	if changed == nil {
 		return func() {}
@@ -171,34 +230,47 @@ func (p *DecisionPolicy) OnChange(changed func()) (remove func()) {
 	return p.OnChangeChecked(func() error { changed(); return nil })
 }
 
-// OnChangeChecked adds a post-commit check. Every callback runs before the
-// edit returns; errors report incomplete settlement after the durable edit.
-// The caller must reconcile the saved policy (RIGHTS-O6), not assume rollback.
+// OnChangeChecked adds a post-save check using OnChange's reporting and close
+// rules. An ordinary edit waits for its report and returns its own errors.
+// The caller reconciles the saved policy after incomplete settlement (RIGHTS-O6).
 // Removal has the same captured-callback semantics as OnChange.
 func (p *DecisionPolicy) OnChangeChecked(changed func() error) (remove func()) {
 	if changed == nil {
 		return func() {}
 	}
+	work := p.lifetime.beginWork()
+	if work == nil {
+		return func() {}
+	}
+	defer work.finish()
 	entry := &changed
 	p.changedMu.Lock()
 	p.changed = append(p.changed, entry)
+	first := len(p.changed) == 1
 	p.changedMu.Unlock()
+	if first {
+		p.armExpiry()
+	}
 	return func() {
 		p.changedMu.Lock()
-		defer p.changedMu.Unlock()
 		p.changed = slices.DeleteFunc(slices.Clone(p.changed), func(e *func() error) bool { return e == entry })
+		none := len(p.changed) == 0
+		p.changedMu.Unlock()
+		if none {
+			p.expiry.stop()
+		}
 	}
 }
 
-// committed calls every OnChange function after a change that succeeded.
-func (p *DecisionPolicy) committed(err error) error {
-	if err == nil {
-		p.changedMu.Lock()
-		changed := p.changed
-		p.changedMu.Unlock()
-		for _, call := range changed {
-			err = errors.Join(err, (*call)())
-		}
+// callChanged calls every OnChange function in the order they were added
+// and joins their errors.
+func (p *DecisionPolicy) callChanged() error {
+	p.changedMu.Lock()
+	changed := p.changed
+	p.changedMu.Unlock()
+	var err error
+	for _, call := range changed {
+		err = errors.Join(err, (*call)())
 	}
 	return err
 }
@@ -220,6 +292,12 @@ func validWhy(v string) bool {
 // read). A path CanonicalProgramPath cannot resolve, including one naming no
 // existing file, comes back unchanged, so a different file still refuses.
 func NormalizeDecisionSubject(s wire.Subject) (wire.Subject, error) {
+	if strings.HasPrefix(s.Program, identity.BoxSubjectPrefix) {
+		if !boundedDecisionString(s.Account, 128) || !identity.ValidBoxSubject(s.Program) {
+			return wire.Subject{}, errors.New("rights: invalid box subject")
+		}
+		return s, nil
+	}
 	if strings.HasPrefix(s.Program, remote.SubjectPrefix) {
 		if !boundedDecisionString(s.Account, 128) || !remote.ValidSubjectProgram(s.Program) {
 			return wire.Subject{}, errors.New("rights: invalid remote subject")
@@ -229,6 +307,13 @@ func NormalizeDecisionSubject(s wire.Subject) (wire.Subject, error) {
 	if strings.HasPrefix(s.Program, identity.PackagedProgramPrefix) {
 		if !boundedDecisionString(s.Account, 128) || !identity.ValidSubjectProgram(s.Program) {
 			return wire.Subject{}, errors.New("rights: invalid subject")
+		}
+		return s, nil
+	}
+	// A publisher subject (RIGHTS-A8) is a name in its one spelling.
+	if strings.HasPrefix(s.Program, identity.PublisherSubjectPrefix) {
+		if !boundedDecisionString(s.Account, 128) || !boundedDecisionString(s.Program, 4096) || !identity.ValidPublisherSubject(s.Program) {
+			return wire.Subject{}, errors.New("rights: invalid publisher subject")
 		}
 		return s, nil
 	}
@@ -252,7 +337,7 @@ func writableSubject(s wire.Subject) (wire.Subject, error) {
 	if e != nil {
 		return n, e
 	}
-	if remoteSubject(n) {
+	if remoteSubject(n) || boxSubject(n) || publisherSubject(n) {
 		return n, nil
 	}
 	if identity.UnresolvedShortName(n.Program) {
@@ -272,12 +357,34 @@ func writableSubject(s wire.Subject) (wire.Subject, error) {
 // no filesystem call per rule.
 func validStoredSubject(s wire.Subject) bool {
 	return boundedDecisionString(s.Account, 128) && boundedDecisionString(s.Program, 4096) &&
-		(identity.ValidSubjectProgram(s.Program) || remote.ValidSubjectProgram(s.Program))
+		(identity.ValidSubjectProgram(s.Program) || remote.ValidSubjectProgram(s.Program) || identity.ValidBoxSubject(s.Program) || identity.ValidPublisherSubject(s.Program))
 }
 
 func remoteSubject(s wire.Subject) bool { return remote.ValidSubjectProgram(s.Program) }
 
+// boxSubject reports a box subject (RIGHTS-B1): box:<app>/<workspace>, the
+// one box identity names (ID-O1), or box:<app>, the rule for every box of
+// the app. A box is a target alone: it never sets rules or holds a
+// meta-rule.
+func boxSubject(s wire.Subject) bool { return identity.ValidBoxSubject(s.Program) }
+
+// boxAppOf is the app-level subject a box subject falls back to when no rule
+// of the box's own decides (RIGHTS-B1): box:<app> for box:<app>/<workspace>.
+func boxAppOf(s wire.Subject) (wire.Subject, bool) {
+	app, ok := identity.BoxAppSubject(s.Program)
+	if !ok {
+		return wire.Subject{}, false
+	}
+	return wire.Subject{Account: s.Account, Program: app}, true
+}
+
 func sameSubjectPrograms(a, b string) bool {
+	if strings.HasPrefix(a, identity.BoxSubjectPrefix) || strings.HasPrefix(b, identity.BoxSubjectPrefix) {
+		return identity.ValidBoxSubject(a) && a == b
+	}
+	if strings.HasPrefix(a, identity.PublisherSubjectPrefix) || strings.HasPrefix(b, identity.PublisherSubjectPrefix) {
+		return identity.ValidPublisherSubject(a) && a == b
+	}
 	if strings.HasPrefix(a, remote.SubjectPrefix) || strings.HasPrefix(b, remote.SubjectPrefix) {
 		return remote.ValidSubjectProgram(a) && remote.ValidSubjectProgram(b) && a == b
 	}
@@ -291,6 +398,12 @@ func validStoredActor(s wire.Subject) bool {
 func normalizeActor(s wire.Subject) (wire.Subject, error) {
 	if strings.HasPrefix(s.Program, remote.SubjectPrefix) {
 		return wire.Subject{}, errors.New("rights: remote subject cannot act as native authority")
+	}
+	if strings.HasPrefix(s.Program, identity.BoxSubjectPrefix) {
+		return wire.Subject{}, errors.New("rights: a box cannot act as native authority")
+	}
+	if strings.HasPrefix(s.Program, identity.PublisherSubjectPrefix) {
+		return wire.Subject{}, errors.New("rights: a publisher subject cannot act as native authority")
 	}
 	return NormalizeDecisionSubject(s)
 }
@@ -340,27 +453,78 @@ func canonicalizeStored(f *decisionFile, all bool) bool {
 // rule on the target's own action and resource whose name differs asks key
 // for a file identity.
 func sameTarget(r decisionRule, s wire.Subject, action, resource string, key programKeys) bool {
+	return sameProgramTarget(r, s, action, resource,
+		func() string { return key(r.Subject.Program, false) }, func() string { return key(s.Program, false) })
+}
+
+// sameRuleTarget is sameTarget for a stored rule that decides (ruling
+// 2026-12-06 program-key-links). The stored program is always read by the
+// identity that refuses links. A permit matches the caller by that identity
+// too, so a program cannot take on another's permit by swapping a folder for
+// a link after its proof. A deny, or a standing Block, matches the caller by
+// its file identity with links followed when the caller's own path holds a
+// link, so a program cannot escape a deny through a junction or symbolic
+// link; the caller's links can only add denies to that caller.
+func sameRuleTarget(r decisionRule, s wire.Subject, action, resource string, key programKeys) bool {
+	caller := func() string { return key(s.Program, false) }
+	if !r.Permit {
+		caller = func() string {
+			if k := key(s.Program, false); k != "" {
+				return k
+			}
+			return key(s.Program, true)
+		}
+	}
+	return sameProgramTarget(r, s, action, resource, func() string { return key(r.Subject.Program, false) }, caller)
+}
+
+// sameProgramTarget is sameTarget with each side's file identity read by
+// stored and caller.
+func sameProgramTarget(r decisionRule, s wire.Subject, action, resource string, stored, caller func() string) bool {
 	if remoteSubject(r.Subject) || remoteSubject(s) {
 		return remoteSubject(r.Subject) && remoteSubject(s) && !IsMetaRule(action, resource) && r.Subject == s && r.Action == action && r.Resource == resource
 	}
+	if boxSubject(r.Subject) || boxSubject(s) {
+		return boxSubject(r.Subject) && boxSubject(s) && !IsMetaRule(action, resource) && r.Subject == s && r.Action == action && r.Resource == resource
+	}
+	if publisherSubject(r.Subject) || publisherSubject(s) {
+		return publisherSubject(r.Subject) && publisherSubject(s) && !IsMetaRule(action, resource) && r.Subject == s && r.Action == action && r.Resource == resource
+	}
 	return r.Subject.Account == s.Account && r.Action == action && r.Resource == resource &&
-		identity.SameNormalizedSubjectProgramKeyed(r.Subject.Program, s.Program,
-			func() string { return key(r.Subject.Program) }, func() string { return key(s.Program) })
+		identity.SameNormalizedSubjectProgramKeyed(r.Subject.Program, s.Program, stored, caller)
 }
 
-// programKeys gives a program's file identity (identity.ProgramKey), "" for
-// none.
-type programKeys func(program string) string
+// programKeys gives a program's file identity, "" for none: with follow,
+// identity.FollowedProgramKey, otherwise identity.ProgramKey, which refuses
+// links.
+type programKeys func(program string, follow bool) string
+
+// programKeyOf reads one program's file identity as programKeys names it.
+func programKeyOf(program string, follow bool) string {
+	if follow {
+		return identity.FollowedProgramKey(program)
+	}
+	return identity.ProgramKey(program)
+}
+
+// programKeyName keys a cache of programKeys readings.
+func programKeyName(program string, follow bool) string {
+	if follow {
+		return "follow\x00" + program
+	}
+	return program
+}
 
 // keyOnce is a programKeys that reads each program's file identity once, for
 // one pass of an edit or a merge over the rules.
 func keyOnce() programKeys {
 	read := map[string]string{}
-	return func(program string) string {
-		key, ok := read[program]
+	return func(program string, follow bool) string {
+		name := programKeyName(program, follow)
+		key, ok := read[name]
 		if !ok {
-			key = identity.ProgramKey(program)
-			read[program] = key
+			key = programKeyOf(program, follow)
+			read[name] = key
 		}
 		return key
 	}
@@ -385,21 +549,22 @@ type storedKey struct {
 	read time.Time
 }
 
-func (c *storedKeys) key(revision, program string) string {
+func (c *storedKeys) key(revision, program string, follow bool) string {
 	now := time.Now()
+	name := programKeyName(program, follow)
 	c.mu.Lock()
 	if c.revision != revision || c.keys == nil {
 		c.revision, c.keys = revision, map[string]storedKey{}
 	}
-	if k, ok := c.keys[program]; ok && now.Sub(k.read) < StoredKeyReuse {
+	if k, ok := c.keys[name]; ok && now.Sub(k.read) < StoredKeyReuse {
 		c.mu.Unlock()
 		return k.key
 	}
 	c.mu.Unlock()
-	key := identity.ProgramKey(program)
+	key := programKeyOf(program, follow)
 	c.mu.Lock()
 	if c.revision == revision {
-		c.keys[program] = storedKey{key: key, read: now}
+		c.keys[name] = storedKey{key: key, read: now}
 	}
 	c.mu.Unlock()
 	return key
@@ -409,16 +574,20 @@ func (c *storedKeys) key(revision, program string) string {
 // own program's file identity is read at most once, and every stored
 // program's comes from the policy's storedKeys.
 func (p *DecisionPolicy) decisionKeys(revision, caller string) programKeys {
-	var callerKey string
-	callerRead := false
-	return func(program string) string {
+	var callerKeys [2]string
+	var callerRead [2]bool
+	return func(program string, follow bool) string {
 		if program == caller {
-			if !callerRead {
-				callerKey, callerRead = identity.ProgramKey(caller), true
+			i := 0
+			if follow {
+				i = 1
 			}
-			return callerKey
+			if !callerRead[i] {
+				callerKeys[i], callerRead[i] = programKeyOf(caller, follow), true
+			}
+			return callerKeys[i]
 		}
-		return p.stored.key(revision, program)
+		return p.stored.key(revision, program, follow)
 	}
 }
 
@@ -436,10 +605,14 @@ func prevails(a, b decisionRule) bool {
 // force before an expired one, then as prevails orders them. False when no
 // rule names the target.
 func decidingRule(rules []decisionRule, s wire.Subject, action, resource string, now time.Time, key programKeys) (decisionRule, bool) {
+	return decidingMatchingRule(rules, s, action, resource, now, key, nil)
+}
+
+func decidingMatchingRule(rules []decisionRule, s wire.Subject, action, resource string, now time.Time, key programKeys, matches func(decisionRule) bool) (decisionRule, bool) {
 	var best decisionRule
 	found := false
 	for _, r := range rules {
-		if !sameTarget(r, s, action, resource, key) {
+		if !sameRuleTarget(r, s, action, resource, key) || matches != nil && !matches(r) {
 			continue
 		}
 		if !found {
@@ -537,7 +710,7 @@ func LoadDecisionPolicyWithDefinitions(path string, seed []string, definitions *
 	if e != nil {
 		return nil, e
 	}
-	p := &DecisionPolicy{path: path, seed: seed, native: native, Definitions: definitions}
+	p := &DecisionPolicy{path: path, seed: seed, native: native, Definitions: definitions, Audit: &FileAuditLog{Path: AuditPathFor(path)}}
 	if _, _, e = p.readDecision(); e != nil {
 		return p, e
 	}
@@ -572,10 +745,13 @@ func (p *DecisionPolicy) regular() error {
 		return e
 	}
 	if !info.Mode().IsRegular() {
-		return errors.New("rights: decision state must be regular")
+		return errDecisionNotRegular
 	}
 	return nil
 }
+
+var errDecisionNotRegular = errors.New("rights: decision state must be regular")
+
 func ruleKey(r decisionRule) string {
 	return r.Subject.Account + "\x00" + r.Subject.Program + "\x00" + r.Action + "\x00" + r.Resource
 }
@@ -610,14 +786,17 @@ func (p *DecisionPolicy) decodeDecision(data []byte) (decisionFile, error) {
 		return f, errors.New("rights: trailing state")
 	}
 	version := profileVersion(f.Profile)
-	if (version == 8) != (f.Order != nil) || f.Order != nil && !validDecisionOrder(f.Order) {
+	if version == 8 && f.Order == nil || f.Order != nil && (version < 8 || !validDecisionOrder(f.Order)) {
 		return f, errors.New("rights: invalid decision order")
 	}
-	if version < 2 || len(f.Rules) > MaxDecisionRules || len(f.Actions) > MaxDecisionActions || len(f.AppliedOperatorAnswers) > MaxAppliedOperatorAnswers || (version < 4 && len(f.AppliedOperatorAnswers) != 0) || len(f.Descriptions) > MaxDecisionActions || (version < 5 && len(f.Descriptions) != 0) || (version < 7 && len(f.DefaultSwitches) != 0) {
+	if version < 2 || len(f.Rules) > MaxDecisionRules || len(f.Actions) > maxRetainedDecisionActions || len(f.AppliedOperatorAnswers) > MaxAppliedOperatorAnswers || (version < 4 && len(f.AppliedOperatorAnswers) != 0) || len(f.Descriptions) > maxRetainedDecisionActions || (version < 5 && len(f.Descriptions) != 0) || (version < 7 && len(f.DefaultSwitches) != 0) {
 		return f, errors.New("rights: incompatible decision state")
 	}
 	if e := validDefaultSwitches(f.DefaultSwitches); e != nil {
 		return f, e
+	}
+	if !validAuditHead(f.AuditHead) || version < 7 && f.AuditHead != nil {
+		return f, errors.New("rights: invalid audit head")
 	}
 	for i, id := range f.AppliedOperatorAnswers {
 		if !validAnswerID(id) || i > 0 && f.AppliedOperatorAnswers[i-1] >= id {
@@ -630,9 +809,6 @@ func (p *DecisionPolicy) decodeDecision(data []byte) (decisionFile, error) {
 		}
 	}
 	catalogue := p.catalogue(f)
-	if len(catalogue) > MaxDecisionActions {
-		return f, errors.New("rights: catalogue exceeds its bound")
-	}
 	for i, d := range f.Descriptions {
 		if !validStoredDescription(d.Description) || !validStoredActor(d.By) || !validStamp(d.At) || !slices.Contains(catalogue, d.Description.Action) || (i > 0 && f.Descriptions[i-1].Description.Action >= d.Description.Action) {
 			return f, errors.New("rights: invalid/duplicate action description")
@@ -641,13 +817,17 @@ func (p *DecisionPolicy) decodeDecision(data []byte) (decisionFile, error) {
 	last := ""
 	for _, r := range f.Rules {
 		key := ruleKey(r)
-		if !validStoredSubject(r.Subject) || remoteSubject(r.Subject) && IsMetaRule(r.Action, r.Resource) || !validStoredActor(r.SetBy) || !ValidDecisionQuery(r.Action, r.Resource) ||
+		if !validStoredSubject(r.Subject) || (remoteSubject(r.Subject) || boxSubject(r.Subject) || publisherSubject(r.Subject)) && IsMetaRule(r.Action, r.Resource) || !validStoredActor(r.SetBy) || !ValidDecisionQuery(r.Action, r.Resource) ||
 			!slices.Contains(catalogue, r.Action) || key <= last || !validStamp(r.SetAt) || !validWhy(r.Why) ||
 			(r.Expires != "" && !validStamp(r.Expires)) ||
+			(r.HostBinding != "" && (version < 9 || !validRuleHostBinding(r.Resource, r.Permit, r.HostBinding))) ||
 			(r.QuestionID != "" && (!boundedDecisionString(r.QuestionID, 128) || !r.Permit || IsMetaRule(r.Action, r.Resource) || f.Profile == previousDecisionProfile)) {
 			return f, errors.New("rights: invalid/duplicate rule")
 		}
 		last = key
+	}
+	if e := validPublisherBindings(f.PublisherBindings); e != nil {
+		return f, e
 	}
 	canonical, e := json.Marshal(f)
 	if e != nil || !bytes.Equal(data, canonical) {
@@ -713,25 +893,37 @@ func (p *DecisionPolicy) readDecision() (decisionFile, string, error) {
 // CheckState reads the decision state within ctx and DecisionReadBudget and
 // returns why it cannot decide: a missing file under StateRequired, an
 // unreadable, oversize or malformed file. Nil means decisions read the file.
-// A host reports its decision point not ready while this fails.
+// A host reports its decision point not ready while this fails. CheckState
+// ends the hold on the held bytes and reads the file, and the decisions after
+// it use what it read: a caller checks after its own notice of a change to
+// the state's folder, and the hold's notice of that change can arrive later
+// (decision_held.go).
 func (p *DecisionPolicy) CheckState(ctx context.Context) error {
+	p.held.drop()
 	_, _, e := p.readDecisionContext(ctx)
 	return e
 }
 
-// readDecisionContext reads the state within ctx's deadline, at least DecisionReadBudget.
-func (p *DecisionPolicy) readDecisionContext(ctx context.Context) (file decisionFile, revision string, failure error) {
+func (p *DecisionPolicy) readDecisionContext(ctx context.Context) (decisionFile, string, error) {
+	finish := p.lifetime.beginRead()
+	if finish == nil {
+		return decisionFile{}, "", errDecisionPolicyClosing
+	}
+	defer finish()
+	return p.readDecisionAdmitted(ctx)
+}
+
+// readDecisionAdmitted reads the state within the existing deadline and
+// DecisionReadBudget. Its caller owns a read or work admission.
+func (p *DecisionPolicy) readDecisionAdmitted(ctx context.Context) (file decisionFile, revision string, failure error) {
 	defer func() {
 		if failure != nil {
 			p.logUnavailable("read", failure)
 		}
 	}()
-	if e := p.regular(); e != nil {
-		return decisionFile{}, "", e
-	}
 	ctx, cancel := budget.Within(ctx, DecisionReadBudget, DecisionReadBudget)
 	defer cancel()
-	data, e := readDecisionBytes(ctx, p.path)
+	data, e := p.readDecisionHeld(ctx)
 	if e != nil {
 		return decisionFile{}, "", e
 	}
@@ -754,17 +946,37 @@ func (p *DecisionPolicy) logUnavailable(stage string, err error) {
 	}
 }
 
+// readDecisionHeld returns the held bytes while the hold reports no change,
+// and otherwise checks and reads the file within ctx (decision_held.go).
+func (p *DecisionPolicy) readDecisionHeld(ctx context.Context) ([]byte, error) {
+	if data, ok := p.held.take(); ok {
+		return data, nil
+	}
+	if e := p.regular(); e != nil {
+		return nil, e
+	}
+	gen := p.held.begin(p.path)
+	data, e := p.readDecisionBytes(ctx)
+	if e == nil {
+		p.held.keep(gen, data)
+	}
+	return data, e
+}
+
 // readDecisionBytes reads the policy file within ctx. The first read retries a
 // refused open for at most DecisionDeniedRetry. Access denied ends the read
 // there; a sharing violation, a writer holding the file, retries until ctx ends.
-func readDecisionBytes(ctx context.Context, path string) ([]byte, error) {
+func (p *DecisionPolicy) readDecisionBytes(ctx context.Context) ([]byte, error) {
 	first, cancel := context.WithTimeout(ctx, DecisionDeniedRetry)
-	data, e := cas.ReadLimitContext(first, path, MaxDecisionBytes)
+	data, e := cas.ReadLimitContext(first, p.path, MaxDecisionBytes)
 	cancel()
-	if e == nil || !errors.Is(e, cas.ErrRefused) || errors.Is(e, os.ErrPermission) || ctx.Err() != nil {
-		return data, e
+	if errors.Is(e, cas.ErrRefused) && !errors.Is(e, os.ErrPermission) && ctx.Err() == nil {
+		data, e = cas.ReadLimitContext(ctx, p.path, MaxDecisionBytes)
 	}
-	return cas.ReadLimitContext(ctx, path, MaxDecisionBytes)
+	if e == nil && data == nil && p.StateRequired {
+		return nil, ErrDecisionStateMissing
+	}
+	return data, e
 }
 
 // decodedState is the last decision state a read decoded, reused for the same
@@ -809,36 +1021,90 @@ func (c *decodedState) put(data []byte, f decisionFile, revision, definitionDige
 	c.data, c.f, c.revision, c.definitionDigest, c.read = data, f, revision, definitionDigest, time.Now()
 }
 
-// decisionChangeAttempts bounds how often one edit runs again after the file
-// store found the state file changed under its lock.
-const decisionChangeAttempts = 4
-
-// change runs edit as one locked change of the state file. The file store
-// answers cas.ErrMoved when the file changed between its read and its write
-// under the lock, which only a writer outside the lock or a removal causes.
-// The edit then runs again on the file as it is now, so an unconditional edit
-// still lands and a conditional one compares its revision against the new
-// content. Each edit sets its whole result on every run.
+// change runs edit as one locked change of the state file.
 func (p *DecisionPolicy) change(edit func([]byte) ([]byte, error)) error {
-	edit = p.checkedChange(edit)
-	var err error
-	for attempt := 0; attempt < decisionChangeAttempts; attempt++ {
-		if err = cas.ChangeLimit(p.path, MaxDecisionBytes, edit); !errors.Is(err, cas.ErrMoved) {
-			return p.committed(err)
-		}
-	}
-	return err
+	return p.changeContext(context.Background(), edit)
 }
 
-// changeContext bounds the new Book-pinned first-use effect's lock wait. It
-// preserves the existing retry of a noncooperating writer's compare race.
+// ErrDecisionWrittenOutsideLock reports a state file that changed between the
+// edit's read and its write under cas's lock. Every writer of the state is a
+// DecisionPolicy edit under that lock (ruling 49.2), so the change came from
+// a program that wrote or removed the file without it.
+var ErrDecisionWrittenOutsideLock = errors.New("rights: the decision state was written or removed outside cas's lock by a program other than OA's rights policy")
+
+var errDecisionPolicyClosing = errors.New("rights: the decision policy is closing")
+
 func (p *DecisionPolicy) changeContext(ctx context.Context, edit func([]byte) ([]byte, error)) error {
-	edit = p.checkedChange(edit)
-	var err error
-	for attempt := 0; attempt < decisionChangeAttempts; attempt++ {
-		if err = cas.ChangeLimitContext(ctx, p.path, MaxDecisionBytes, edit); !errors.Is(err, cas.ErrMoved) {
-			return p.committed(err)
+	work, err := p.beginDecisionEdit(ctx)
+	if err != nil {
+		return err
+	}
+	defer work.finish()
+	return work.save(ctx, edit)
+}
+
+// changeAdmitted runs edit once under the CAS lock with ctx bounding the lock
+// wait. Its caller holds work admission through the save and report. Audit
+// and removal receipts precede the save, and observers run after unlock.
+func (p *DecisionPolicy) changeAdmitted(ctx context.Context, edit func([]byte) ([]byte, error)) (err error) {
+	var outcome decisionSaveOutcome
+	defer func() {
+		if outcome == decisionSaveUnclear {
+			reportErr := p.reportChanges()
+			if err != nil {
+				err = errors.Join(err, reportErr)
+			} else if reportErr != nil && p.Logger != nil {
+				p.Logger.Warn("rights edit settlement incomplete", "error", reportErr)
+			}
 		}
+	}()
+	if err := p.saveContext(ctx, edit, &outcome); err != nil {
+		return err
+	}
+	return p.reportChanges()
+}
+
+// saveContext owns the Rights CAS and its existing audit and receipt order.
+// It records the CAS outcome before attaching Rights' public error context.
+func (p *DecisionPolicy) saveContext(ctx context.Context, edit func([]byte) ([]byte, error), outcome *decisionSaveOutcome) error {
+	proposed := false
+	defer func() {
+		// If execution panicked after returning changed bytes to CAS, the
+		// caller still owns an unclear result and the panic continues.
+		if proposed && *outcome == decisionSavePending {
+			*outcome = decisionSaveUnclear
+		}
+	}()
+	checked := p.checkedChange(edit)
+	change := cas.ChangeLimitContext
+	if p.changeState != nil {
+		change = p.changeState
+	}
+	err := change(ctx, p.path, MaxDecisionBytes, func(data []byte) ([]byte, error) {
+		if data == nil && p.StateRequired {
+			return nil, ErrDecisionStateMissing
+		}
+		next, err := checked(data)
+		if err != nil || next == nil || bytes.Equal(data, next) {
+			return next, err
+		}
+		next, err = p.audited(ctx, data, next)
+		if err != nil {
+			return nil, err
+		}
+		if p.BeforeRemoval != nil {
+			if removed := removedPermits(data, next); len(removed) != 0 {
+				p.BeforeRemoval(ctx, removed)
+			}
+		}
+		proposed = true
+		return next, nil
+	})
+	// The state may have changed whatever the outcome.
+	p.held.drop()
+	*outcome = classifyDecisionSave(proposed, err)
+	if errors.Is(err, cas.ErrMoved) {
+		err = fmt.Errorf("%w: %s: %w", ErrDecisionWrittenOutsideLock, p.path, err)
 	}
 	return err
 }
@@ -872,17 +1138,23 @@ func (p *DecisionPolicy) checkedChange(edit func([]byte) ([]byte, error)) func([
 // ruleChange is one edit of an exact rule. A nil permit revokes. exact compares
 // reason and expiry as well as permit when deciding whether the edit is a no-op.
 type ruleChange struct {
-	permit     *bool
-	by         wire.Subject
-	at         time.Time
-	ttl        time.Duration
-	why        string
-	exact      bool
-	missing    error
-	questionID string
+	permit      *bool
+	by          wire.Subject
+	at          time.Time
+	ttl         time.Duration
+	why         string
+	exact       bool
+	missing     error
+	questionID  string
+	hostBinding string
 }
 
 func (p *DecisionPolicy) editDecision(subject wire.Subject, action, resource string, permit *bool) error {
+	work := p.lifetime.beginWork()
+	if work == nil {
+		return errDecisionPolicyClosing
+	}
+	defer work.finish()
 	// A revoke names the stored rule as it is; only a written rule must have a
 	// spelling that can still match once its file appears.
 	normalize := NormalizeDecisionSubject
@@ -912,7 +1184,7 @@ func (p *DecisionPolicy) editDecision(subject wire.Subject, action, resource str
 		return e
 	}
 	change := ruleChange{permit: permit, by: p.native, at: p.now()}
-	return p.change(func(data []byte) ([]byte, error) {
+	return p.changeAdmitted(context.Background(), func(data []byte) ([]byte, error) {
 		if e := permitGuard(); e != nil {
 			return nil, e
 		}
@@ -947,33 +1219,111 @@ func (p *DecisionPolicy) Revoke(subject wire.Subject, action, resource string) e
 // RegisterAction adds a <owner>/<name> action to the catalogue with the service's
 // own subject as registrant. An action already in the catalogue writes nothing.
 func (p *DecisionPolicy) RegisterAction(action string) error {
-	if !ValidActionName(action) {
-		return errors.New("rights: invalid action name")
+	return p.RegisterActions([]string{action})
+}
+
+// ConfigureInstallationActions reserves the runtime's compiled action names
+// before it enables revision decisions or shares the policy. Only native
+// registration can fill a reserved slot. Return the names that could not be
+// reserved without exceeding the compiled catalogue's bound.
+func (p *DecisionPolicy) ConfigureInstallationActions(actions []string) (accepted, refused []string) {
+	var extra []string
+	for _, action := range actions {
+		if slices.Contains(accepted, action) || slices.Contains(refused, action) {
+			continue
+		}
+		if !ValidActionName(action) {
+			refused = append(refused, action)
+			continue
+		}
+		if !slices.Contains(p.seed, action) {
+			if len(p.seed)+len(extra) == MaxDecisionActions {
+				refused = append(refused, action)
+				continue
+			}
+			extra = append(extra, action)
+		}
+		accepted = append(accepted, action)
+	}
+	slices.Sort(extra)
+	p.installationActions = extra
+	return accepted, refused
+}
+
+func (p *DecisionPolicy) actionCatalogueFull(catalogue []string) bool {
+	used := len(catalogue)
+	for _, action := range p.installationActions {
+		if !slices.Contains(catalogue, action) {
+			used++
+		}
+	}
+	return used >= MaxDecisionActions
+}
+
+// RegisterActions registers each action as RegisterAction does, in one edit:
+// a runtime registers its whole catalogue with one write. Actions already in
+// the catalogue write nothing. When the catalogue fills, native installation
+// actions can still fill their reserved places. Other new actions are refused
+// and ErrCatalogueFull reports that the registration was partial.
+func (p *DecisionPolicy) RegisterActions(actions []string) error {
+	work := p.lifetime.beginWork()
+	if work == nil {
+		return errDecisionPolicyClosing
+	}
+	defer work.finish()
+	for _, action := range actions {
+		if !ValidActionName(action) {
+			return errors.New("rights: invalid action name")
+		}
 	}
 	if e := p.regular(); e != nil {
 		return e
 	}
 	at := stamp(p.now())
-	return p.change(func(data []byte) ([]byte, error) {
+	full := false
+	err := p.changeAdmitted(context.Background(), func(data []byte) ([]byte, error) {
 		f, e := p.decodeDecision(data)
 		if e != nil {
 			return nil, e
 		}
-		if slices.Contains(p.catalogue(f), action) {
+		full = false
+		added := false
+		for _, action := range actions {
+			catalogue := p.catalogue(f)
+			if slices.Contains(catalogue, action) {
+				continue
+			}
+			if len(f.Actions) >= maxRetainedDecisionActions ||
+				p.actionCatalogueFull(catalogue) && !slices.Contains(p.installationActions, action) {
+				full = true
+				continue
+			}
+			addAction(&f, registeredAction{Action: action, By: p.native, At: at})
+			added = true
+		}
+		if !added {
+			if full {
+				return nil, ErrCatalogueFull
+			}
 			return data, nil
 		}
-		if len(p.catalogue(f)) >= MaxDecisionActions {
-			return nil, ErrCatalogueFull
-		}
-		addAction(&f, registeredAction{Action: action, By: p.native, At: at})
 		f.Profile = DecisionProfile
 		return json.Marshal(f)
 	})
+	if err == nil && full {
+		return ErrCatalogueFull
+	}
+	return err
 }
 
 // Catalogue returns the current seed plus registered actions, sorted.
 func (p *DecisionPolicy) Catalogue() ([]string, error) {
-	f, _, e := p.readDecision()
+	finish := p.lifetime.beginRead()
+	if finish == nil {
+		return nil, errDecisionPolicyClosing
+	}
+	defer finish()
+	f, _, e := p.readDecisionAdmitted(context.Background())
 	if e != nil {
 		return nil, e
 	}
@@ -1017,6 +1367,20 @@ func applyDecisionRule(f *decisionFile, s wire.Subject, action, resource string,
 	others := func() []decisionRule {
 		return slices.DeleteFunc(slices.Clone(f.Rules), func(r decisionRule) bool { return sameTarget(r, s, action, resource, programs) })
 	}
+	// A revoke that names a path a publisher subject took over also removes
+	// that subject's rule on the target (RIGHTS-A8).
+	if bound, ok := publisherBound(*f, s); change.permit == nil && ok && !IsMetaRule(action, resource) {
+		named := func(r decisionRule) bool {
+			return sameTarget(r, s, action, resource, programs) || sameTarget(r, bound, action, resource, programs)
+		}
+		matches = matches[:0]
+		for i, r := range f.Rules {
+			if named(r) {
+				matches = append(matches, i)
+			}
+		}
+		others = func() []decisionRule { return slices.DeleteFunc(slices.Clone(f.Rules), named) }
+	}
 	// A class-scoped meta-rule carries the permits its holder wrote
 	// (RIGHTS-R16): its end removes them, and a new expiry moves them.
 	var oldMeta *decisionRule
@@ -1039,13 +1403,13 @@ func applyDecisionRule(f *decisionFile, s wire.Subject, action, resource string,
 		pruneExpired(f, change.at)
 		return true, nil
 	}
-	r := decisionRule{Subject: s, Action: action, Resource: resource, Permit: *change.permit, SetBy: change.by, SetAt: stamp(change.at), Why: change.why, QuestionID: change.questionID}
+	r := decisionRule{Subject: s, Action: action, Resource: resource, Permit: *change.permit, SetBy: change.by, SetAt: stamp(change.at), Why: change.why, QuestionID: change.questionID, HostBinding: change.hostBinding}
 	if change.ttl > 0 {
 		r.Expires = stamp(change.at.Add(change.ttl))
 	}
 	if len(matches) == 1 {
 		old := f.Rules[matches[0]]
-		same := old.Permit == r.Permit && !expired(old, change.at)
+		same := old.Permit == r.Permit && old.HostBinding == r.HostBinding && !expired(old, change.at)
 		if change.exact {
 			same = same && old.Why == r.Why && old.Expires == r.Expires
 		}

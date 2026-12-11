@@ -3,10 +3,15 @@
 package rights
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"golang.org/x/sys/windows"
@@ -33,6 +38,99 @@ func shortAlias(t *testing.T, path string) (string, bool) {
 		return "", false
 	}
 	return short, true
+}
+
+func TestEnsureRulesExactRefusesStateWhoseDecodingChangesAStoredRow(t *testing.T) {
+	p := removalTestPolicy(t)
+	panel := subject(t)
+	dir := filepath.Join(t.TempDir(), "rule program")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	long := filepath.Join(dir, "subject.exe")
+	if err := os.WriteFile(long, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	short, ok := shortAlias(t, long)
+	if !ok {
+		t.Skip("filesystem has no distinct DOS alias for this file")
+	}
+	before, err := json.Marshal(decisionFile{Profile: DecisionProfile, Rules: []decisionRule{{
+		Subject: wire.Subject{Account: panel.Account, Program: short},
+		Action:  decisionAction, Resource: "app:earlier", SetBy: panel, SetAt: stamp(time.Now()), Why: "person",
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p.path, before, 0600); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := p.decodeDecision(before)
+	if err != nil || len(decoded.Rules) != 1 || decoded.Rules[0].Subject.Program == short {
+		t.Fatalf("the saved fixture did not decode to a different spelling: %+v %v", decoded, err)
+	}
+	done, err := p.EnsureRules(t.Context(), []wire.PolicyRule{{
+		Subject: panel, Action: decisionAction, Resource: "app:new", Permit: true,
+	}}, RuleEdit{By: panel, Why: "automatic add", Exact: true}, func() error { return nil })
+	after, readErr := os.ReadFile(p.path)
+	if err == nil || readErr != nil || !slices.Equal(done, []bool{false}) || !bytes.Equal(before, after) {
+		t.Fatalf("decoded rewrite was accepted: done %v err %v read %v", done, err, readErr)
+	}
+}
+
+func TestPermitRetirementKeepsBlockWhenShortAndLongNamesMerge(t *testing.T) {
+	p := removalTestPolicy(t)
+	panel := subject(t)
+	dir := filepath.Join(t.TempDir(), "rule program")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	long := filepath.Join(dir, "subject.exe")
+	if err := os.WriteFile(long, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	short, ok := shortAlias(t, long)
+	if !ok {
+		t.Skip("filesystem has no distinct DOS alias for this file")
+	}
+	at := stamp(time.Now())
+	block := decisionRule{
+		Subject: wire.Subject{Account: panel.Account, Program: short}, Action: decisionAction,
+		Resource: "app:kept", SetBy: panel, SetAt: at, Why: "person blocked",
+	}
+	longPermit := block
+	normalized, err := NormalizeDecisionSubject(wire.Subject{Account: panel.Account, Program: long})
+	if err != nil {
+		t.Fatal(err)
+	}
+	longPermit.Subject, longPermit.Permit, longPermit.Why = normalized, true, "fixture permit"
+	retiring := longPermit
+	retiring.Subject, retiring.Resource = panel, "app:retiring"
+	rows := []decisionRule{block, longPermit, retiring}
+	slices.SortFunc(rows, func(a, b decisionRule) int { return strings.Compare(ruleKey(a), ruleKey(b)) })
+	before, err := json.Marshal(decisionFile{Profile: DecisionProfile, Rules: rows})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p.path, before, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.ConfigurePermitAdmission(decisionAction, func(context.Context, wire.Subject, wire.PermissionSelection) (func() error, error) {
+		return func() error { return nil }, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.InvalidateProviderPermitsContext(t.Context(), retiring.Resource); err != nil {
+		t.Fatal(err)
+	}
+	after, _, err := p.readDecision()
+	if err != nil || len(after.Rules) != 1 {
+		t.Fatal(after, err)
+	}
+	block.Subject = longPermit.Subject
+	if got := after.Rules[0]; got != block {
+		t.Fatalf("the Block changed beyond its stored spelling: got %+v want %+v", got, block)
+	}
 }
 
 // A rights rule names its subject's program by whatever spelling a client

@@ -62,3 +62,33 @@ func TestStateRequiredMakesAMissingFileAnOutage(t *testing.T) {
 		t.Fatalf("restored file: %+v", d)
 	}
 }
+
+func TestRequiredDecisionStateDisappearsAfterPreflight(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "decisions.json")
+	policy, err := LoadDecisionPolicy(path, []string{decisionAction})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.RegisterAction("example/initial"); err != nil {
+		t.Fatal(err)
+	}
+	policy.StateRequired = true
+	if err := policy.regular(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".moved"); err != nil {
+		t.Fatal(err)
+	}
+
+	// These are the read and locked edit steps after a successful regular check.
+	if _, err := policy.readDecisionBytes(t.Context()); !errors.Is(err, ErrDecisionStateMissing) {
+		t.Errorf("decision read after preflight: %v", err)
+	}
+	err = policy.changeContext(t.Context(), func([]byte) ([]byte, error) {
+		t.Error("locked edit received the missing file as empty policy")
+		return nil, errors.New("the fixture does not write policy")
+	})
+	if !errors.Is(err, ErrDecisionStateMissing) {
+		t.Errorf("locked edit after preflight: %v", err)
+	}
+}

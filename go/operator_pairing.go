@@ -22,6 +22,11 @@ import (
 // restore revoked rights. No-grant pairing must make no call. This entry starts
 // no listener and establishes no pairing, peer admission or bilateral commit.
 func (p *DecisionPolicy) ApplyRemotePairingAllowContext(ctx context.Context, expected string, rules []wire.PolicyRule, edit RuleEdit, id string, retained []string, authorize func() error) (wire.PolicyEdit, error) {
+	work, err := p.beginDecisionEdit(ctx)
+	if err != nil {
+		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeUnavailable}, err
+	}
+	defer work.finish()
 	receipt, ok := firstUseAllowReceipt(id, retained)
 	if !ok || edit.Permit == nil || !*edit.Permit || edit.TTL != 0 || !edit.Deadline.IsZero() {
 		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeInvalid}, nil
@@ -31,5 +36,6 @@ func (p *DecisionPolicy) ApplyRemotePairingAllowContext(ctx context.Context, exp
 	edit.Exact = true
 	edit.PreserveOtherSetter = true
 	edit.QuestionID = id
-	return p.changeRulesForPairing(ctx, expected, slices.Clone(rules), edit, authorize, receipt, true)
+	receipt.bindHosts = true
+	return p.changeRulesBounded(ctx, work, expected, slices.Clone(rules), edit, authorize, receipt, true, false, MaxPermissionEffect, nil)
 }

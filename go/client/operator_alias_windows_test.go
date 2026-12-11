@@ -60,7 +60,7 @@ func TestOperatorAcceptsSameFileAliasRules(t *testing.T) {
 			t.Error("operator did not drain")
 		}
 	})
-	op := client.NewOperator(endpoint)
+	op := client.NewOperatorWithTransport(listen.FrameClient{Endpoint: endpoint})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	page, err := op.ListPolicyContext(ctx, "", 1)

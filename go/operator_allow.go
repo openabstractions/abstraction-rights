@@ -24,8 +24,9 @@ func validAnswerID(id string) bool {
 }
 
 type operatorAllowReceipt struct {
-	id       string
-	retained []string
+	id        string
+	retained  []string
+	bindHosts bool
 }
 
 // ApplyFirstUseAllow commits complete derived permits and their occurrence's
@@ -39,6 +40,11 @@ type operatorAllowReceipt struct {
 // Undo can never reach it. Its completion proof is recorded as for any
 // other allow.
 func (p *DecisionPolicy) ApplyFirstUseAllow(ctx context.Context, expected string, rules []wire.PolicyRule, edit RuleEdit, id string, retained []string, authorize func() error) (wire.PolicyEdit, error) {
+	work, err := p.beginDecisionEdit(ctx)
+	if err != nil {
+		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeUnavailable}, err
+	}
+	defer work.finish()
 	meta := len(rules) == 1 && IsMetaRule(rules[0].Action, rules[0].Resource)
 	receipt, ok := firstUseAllowReceipt(id, retained)
 	if !ok || edit.Permit == nil || !*edit.Permit || edit.PreserveOtherSetter ||
@@ -48,7 +54,8 @@ func (p *DecisionPolicy) ApplyFirstUseAllow(ctx context.Context, expected string
 	if !meta {
 		edit.QuestionID = id
 	}
-	return p.changeRules(ctx, expected, rules, edit, authorize, receipt)
+	receipt.bindHosts = true
+	return p.changeRulesBounded(ctx, work, expected, rules, edit, authorize, receipt, false, false, maxGroupedRules, nil)
 }
 
 func firstUseAllowReceipt(id string, retained []string) (*operatorAllowReceipt, bool) {
@@ -62,14 +69,32 @@ func firstUseAllowReceipt(id string, retained []string) (*operatorAllowReceipt, 
 			return nil, false
 		}
 	}
-	return &operatorAllowReceipt{id, retained}, true
+	return &operatorAllowReceipt{id: id, retained: retained}, true
 }
 
 // AppliedFirstUseAllow reads durable completion, independently of whether its
 // current permits still exist. It supplies no authority to an application.
 func (p *DecisionPolicy) AppliedFirstUseAllow(id string) (bool, error) {
-	f, _, err := p.readDecision()
+	return p.AppliedFirstUseAllowContext(context.Background(), id)
+}
+
+// AppliedFirstUseAllowContext reads the same saved effect within the caller's lifetime.
+func (p *DecisionPolicy) AppliedFirstUseAllowContext(ctx context.Context, id string) (bool, error) {
+	f, _, err := p.readDecisionContext(ctx)
 	return slices.Contains(f.AppliedOperatorAnswers, id), err
+}
+
+// PermitCarriesAnswer reports whether a saved permit records question id as
+// its answer. The retained receipts above are bounded and drop old answers;
+// the permit itself outlives them. A caller that also reads not_granted for
+// that permit knows it is stale, for example bound to a host registration
+// that no longer serves, and asks the person again.
+func (p *DecisionPolicy) PermitCarriesAnswer(ctx context.Context, id string) (bool, error) {
+	if !validAnswerID(id) {
+		return false, nil
+	}
+	f, _, err := p.readDecisionContext(ctx)
+	return slices.ContainsFunc(f.Rules, func(r decisionRule) bool { return r.Permit && r.QuestionID == id }), err
 }
 
 // Only the complete retained provider setup effect crosses two legacy

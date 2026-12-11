@@ -10,11 +10,138 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
+
+func TestDirectSelectorEditOwnsPreparationAndReport(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		remove bool
+	}{{name: "set"}, {name: "remove", remove: true}} {
+		t.Run(test.name, func(t *testing.T) {
+			p, subject := testSelectorPolicy(t)
+			edited, retained := testSelection(selectorUse, "edited"), testSelection(selectorUse, "retained")
+			setTestSelector(t, p, subject, retained, false)
+			if test.remove {
+				setTestSelector(t, p, subject, edited, true)
+			}
+			before := selectorRevision(t, p)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			reporting, reported := make(chan struct{}), make(chan struct{})
+			var reportStarted atomic.Bool
+			remove := p.OnChangeChecked(func() error {
+				if !reportStarted.CompareAndSwap(false, true) {
+					return errors.New("unexpected additional report")
+				}
+				close(reporting)
+				select {
+				case <-reported:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+			defer remove()
+			preparing, proceed := make(chan struct{}), make(chan struct{})
+			var prepareStarted atomic.Bool
+			var retainedVisits atomic.Int32
+			observe := func(target []byte) {
+				if bytes.Equal(target, retained.Selector.Target) {
+					retainedVisits.Add(1)
+				}
+				if bytes.Equal(target, edited.Selector.Target) && prepareStarted.CompareAndSwap(false, true) {
+					close(preparing)
+					select {
+					case <-proceed:
+					case <-ctx.Done():
+					}
+				}
+			}
+			profiles := p.Definitions.selectors.profiles
+			profile := profiles[selectorTestProfile]
+			if test.remove {
+				validate := profile.Validate
+				profile.Validate = func(target []byte) bool {
+					observe(target)
+					return validate(target)
+				}
+			} else {
+				prepare := profile.Prepare
+				profile.Prepare = func(target []byte) ([]byte, error) {
+					observe(target)
+					return prepare(target)
+				}
+			}
+			profiles[selectorTestProfile] = profile
+
+			apply := func(selection wire.PermissionSelection, authorize func() error) (wire.SelectorEdit, error) {
+				if test.remove {
+					return p.RemoveSelectorRuleContext(ctx, before, subject, selection, RuleEdit{By: subject}, authorize)
+				}
+				rule := wire.SelectorRule{Subject: subject, Selection: selection, Permit: false}
+				return p.SetSelectorRuleContext(ctx, before, rule, RuleEdit{By: subject}, authorize)
+			}
+			result := make(chan error, 1)
+			go func() {
+				edit, err := apply(edited, func() error { return nil })
+				if err == nil && edit.Outcome != wire.PolicyEditOutcomeApplied {
+					err = fmt.Errorf("direct selector edit = %v", edit.Outcome)
+				}
+				result <- err
+			}()
+			select {
+			case <-preparing:
+			case <-ctx.Done():
+				t.Fatal("the direct edit did not prepare its target")
+			}
+			p.lifetime.mu.Lock()
+			active := p.lifetime.work.active
+			p.lifetime.mu.Unlock()
+			if active != 1 {
+				t.Fatalf("work admissions during preparation = %d, want one", active)
+			}
+			drained := p.lifetime.sealWork()
+			visits := retainedVisits.Load()
+			late, err := apply(retained, func() error { return errors.New("late selector edit reached the save") })
+			if late.Outcome != wire.PolicyEditOutcomeUnavailable || !errors.Is(err, errDecisionPolicyClosing) || retainedVisits.Load() != visits {
+				t.Fatalf("late selector edit = %v, %v, extra preparations %d", late.Outcome, err, retainedVisits.Load()-visits)
+			}
+			close(proceed)
+			select {
+			case <-reporting:
+			case <-ctx.Done():
+				t.Fatal("the direct edit did not start reporting")
+			}
+			assertDecisionLifetimeDrained(t, drained, false)
+			close(reported)
+			select {
+			case err := <-result:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("the direct edit did not finish")
+			}
+			assertDecisionLifetimeDrained(t, drained, true)
+			want := wire.RuleReadOutcomeFound
+			if test.remove {
+				want = wire.RuleReadOutcomeUnknown
+			}
+			read := p.ReadSelectorRuleContext(ctx, subject, edited)
+			if read.Outcome != want || !test.remove && (read.Record == nil || read.Record.Rule.Permit) {
+				t.Fatalf("edited selector = %+v, want %v", read, want)
+			}
+			if read := p.ReadSelectorRuleContext(ctx, subject, retained); read.Record == nil || read.Record.Rule.Permit {
+				t.Fatalf("retained Block = %+v", read)
+			}
+		})
+	}
+}
 
 func TestSelectorsLegacyCompletionPreservesCombinedReceiptCapacity(t *testing.T) {
 	p, s := testSelectorPolicy(t)

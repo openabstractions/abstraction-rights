@@ -10,6 +10,7 @@ import (
 	rights "github.com/openabstractions/abstraction-rights/go"
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	"os"
 	"os/exec"
 	"os/user"
@@ -59,7 +60,7 @@ func live(t *testing.T, p *rights.DecisionPolicy, enforcer AuthorizeEnforcer) (*
 			t.Error("rights host failed to drain")
 		}
 	})
-	return client.New(endpoint), endpoint
+	return client.NewWithTransport(listen.FrameClient{Endpoint: endpoint}), endpoint
 }
 func policy(t *testing.T) (*rights.DecisionPolicy, string) {
 	t.Helper()
@@ -88,6 +89,11 @@ func TestAuthorizationDirectDoesNotGrantRelay(t *testing.T) {
 	if e = os.WriteFile(path, []byte("corrupt"), 0600); e != nil {
 		t.Fatal(e)
 	}
+	// The writer's own notice checks the state; the policy's folder hold can
+	// report the write later (decision_held.go).
+	if e = p.CheckState(context.Background()); e == nil {
+		t.Fatal("CheckState read the held state after the file broke")
+	}
 	r, e = c.DecideForContext(context.Background(), s, action, "content")
 	if e != nil || r.Outcome != wire.DecisionOutcomeForbidden {
 		t.Fatal("relay authorization must precede storage", r, e)
@@ -106,7 +112,7 @@ func TestAuthorizationTrustedEnforcerAndFreshRevocation(t *testing.T) {
 	captured := make(chan *identity.Peer, 8)
 	c, _ := live(t, p, func(_ context.Context, peer *identity.Peer, a, r string) bool {
 		captured <- peer
-		actual, e := client.SubjectFromPeer(peer)
+		actual, e := enforce.SubjectFromPeer(peer)
 		return e == nil && actual == s && a == action && r == "content"
 	})
 	r, e := c.DecideForContext(context.Background(), s, action, "content")
@@ -114,25 +120,25 @@ func TestAuthorizationTrustedEnforcerAndFreshRevocation(t *testing.T) {
 		t.Fatal(r, e)
 	}
 	peer := <-captured
-	if e = c.Require(context.Background(), peer, action, "content"); e != nil {
+	if e = enforce.Require(context.Background(), c, peer, action, "content"); e != nil {
 		t.Fatal(e)
 	}
 	<-captured
 	partial := *peer
 	partial.Process = identity.Attr[identity.Process]{}
-	if _, e = client.SubjectFromPeer(&partial); e == nil {
+	if _, e = enforce.SubjectFromPeer(&partial); e == nil {
 		t.Fatal("missing Process proof accepted")
 	}
 	revision := r.PolicyRevision
 	if e = p.Revoke(s, action, "content"); e != nil {
 		t.Fatal(e)
 	}
-	e = c.Require(context.Background(), peer, action, "content")
-	if !errors.Is(e, client.ErrNotPermitted) {
+	e = enforce.Require(context.Background(), c, peer, action, "content")
+	if !errors.Is(e, enforce.ErrNotPermitted) {
 		t.Fatal(e)
 	}
 	<-captured
-	var denial *client.DecisionError
+	var denial *enforce.DecisionError
 	if !errors.As(e, &denial) || denial.Outcome != "not_granted" || denial.PolicyRevision == revision {
 		t.Fatal(e)
 	}
@@ -154,7 +160,7 @@ func TestAuthorizationOtherProgramCannotClaimEnforcer(t *testing.T) {
 		t.Fatal(e)
 	}
 	_, endpoint := live(t, p, func(_ context.Context, peer *identity.Peer, a, r string) bool {
-		actual, e := client.SubjectFromPeer(peer)
+		actual, e := enforce.SubjectFromPeer(peer)
 		return e == nil && actual == s && a == action && r == "content"
 	})
 	data, e := os.ReadFile(s.Program)
@@ -182,7 +188,7 @@ func TestAuthorizationChild(t *testing.T) {
 	if json.Unmarshal([]byte(os.Getenv("OA_RIGHTS_SUBJECT")), &s) != nil {
 		os.Exit(3)
 	}
-	c := client.New(endpoint)
+	c := client.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
 	r, e := c.DecideForContext(context.Background(), s, action, "content")
 	if e != nil || r.Outcome != wire.DecisionOutcomeForbidden {
 		os.Exit(4)

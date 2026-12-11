@@ -104,6 +104,8 @@ func TestRemoveRemoteSubjectMixedStateAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The chain head moves with every edit; the audit tests hold it.
+	expected.AuditHead, after.AuditHead = nil, nil
 	want, _ := json.Marshal(expected)
 	got, _ := json.Marshal(after)
 	if !bytes.Equal(want, got) || changed != 1 || newRevision == revision {
@@ -232,7 +234,7 @@ func TestRemoteSubjectMatchesOnlyExactRuleAndNoIdentityKeys(t *testing.T) {
 			t.Fatal(r)
 		}
 	}
-	poison := func(string) string { t.Fatal("remote consulted native file identity"); return "same" }
+	poison := func(string, bool) string { t.Fatal("remote consulted native file identity"); return "same" }
 	if !sameTarget(decisionRule{Subject: s, Action: decisionAction, Resource: "content"}, s, decisionAction, "content", poison) ||
 		sameTarget(decisionRule{Subject: subject(t)}, s, "", "", poison) {
 		t.Fatal("kind boundary")

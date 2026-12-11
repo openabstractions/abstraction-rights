@@ -28,10 +28,7 @@ registration/token/awake-hold workflow.
 
 The conventions every OA contract carries are stated once in [CONVENTIONS.md](https://github.com/openabstractions/abstractions/blob/main/idl/CONVENTIONS.md); a rule here that applies one cites its `CONV-` id.
 
-The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD",
-"SHOULD NOT", "RECOMMENDED", "MAY" and "OPTIONAL" in this page are to be
-interpreted as described in RFC 2119 and RFC 8174, when, and only when, they
-appear in all capitals, as shown here.
+Key words follow idl/CONVENTIONS.md.
 
 A rule id such as `RIGHTS-A1` is declared once, in bold brackets before its
 title, at the head of the rule it names; tests and refusals cite it the same
@@ -45,6 +42,7 @@ was measured or tested, linked from here and linking back.
 | E | error and outcome — the outcome words a call can return |
 | R | rule and policy — the decision service's own behaviour on stored rules |
 | O | operator — `abstraction.rights/operator@1`, which edits that policy |
+| B | box — a box subject and its app-level rule |
 
 **Prose-to-wire.** The words below are the decided names
 (`research/vocabulary/DECISION.md` D11, D88, S11); the wire still uses the
@@ -164,12 +162,108 @@ with `bad_value` before transport or a handler (abstraction-ipc IPC-A6,
 DEF-A11). A first-added or narrower generated bound on a published member or
 argument requires the next service version (CONV-V1, DEF-V1).
 
+**[RIGHTS-A8] A signed application's rules name its publisher.** Ruling
+SIGNER-PINNED-GRANTS-AUDIT and owner decision 2026-11-23 item 1. The
+caller's subject stays RIGHTS-A3's. For a caller whose subject is a plain
+path and whose bound peer proves a publisher subject (identity ID-G1), the
+decision MUST look up the caller's own exact rules and typed rules and
+Blocks under `publisher:<publisher>/<product>` instead of the path:
+
+1. **Conversion.** At that decision, every exact rule but a meta rule, and
+   every typed rule, naming the caller's path MUST move to the publisher
+   subject in one locked edit. Two rules then on one target keep the later
+   edit, the person's latest answer, and of two at one instant the deny.
+   This is the app's next proven connection. A person's Allow for a signed
+   app is written for the asking program and moves at the next decision the
+   same way. The edit records a binding of the path to the subject, with
+   the path's install root: the parent of the program's folder, or the
+   folder itself when that parent is shared by many programs (a drive root,
+   Program Files, the per-user application data folders, the profile, its
+   Desktop and Downloads, the temporary folder, the Windows directory).
+2. **Same publisher, inside its install roots.** An update signed by the
+   same publisher, with the same product and file name, decides by the same
+   rules while it lies under one of the subject's install roots, as a
+   Squirrel `app-<version>` folder does. A Windows signature covers the
+   program file alone, so a copy elsewhere, beside libraries the signature
+   does not cover, decides by its path's own rules until the person answers
+   for it there. A macOS publisher covers its sealed bundle anywhere. A
+   conversion that definitely fails before replacement decides by the
+   publisher subject inside a recorded root, whose denies and Blocks then
+   still decide, and by the path elsewhere. The next decision tries again.
+   An unclear conversion or binding save holds its account, path and publisher
+   in memory before reporting it. Decisions under a hold, or when all 256
+   places are occupied, read both subjects without saving. A live exact or
+   typed Block on either subject denies. No permit on either subject gives
+   `not_granted`; a permit or a fact the decision cannot read gives
+   `unavailable`. Stricter decision refusals still apply. In-progress saves
+   reserve a place in the limit. A decision without current publisher proof
+   still observes an existing hold for the same account and path. It reads
+   the path for an established Block and infers no publisher. A separately
+   proven different publisher uses its own rules.
+   Only a later decision with publisher proof may retry a hold,
+   after a minute from both the last try and the last report's end, and
+   while no report is running. A clear retry, a current decision that finds
+   no move needed, or a restart releases the hold.
+3. **Downgrade guard.** A program at that path signed by another
+   publisher, or unsigned, decides by its own subject and finds none of the
+   first publisher's rules: it reads `not_granted`, and the person is asked
+   again.
+4. **Exceptions.** A program signed by the deciding service's own
+   publisher (OA's own programs, ruling C), a meta rule, a package family,
+   a box and a remote target keep their own subjects.
+5. **Peer-less decisions.** A decision that carries no bound peer for its
+   subject (an owner deciding a held lease again, RIGHTS-R23) MAY use the
+   publisher the last bound peer of that path proved while the file at the
+   path keeps the same identity, size and change time (`ProgramStamp`). A
+   changed file forgets it.
+6. **Authority.** A publisher subject is a rule target. It MUST NOT set
+   rules, register actions or hold a meta rule.
+7. **Reads and revokes by path.** `ReadRule` naming a bound path reads the
+   subject's rule when the path has none, reported under the path asked
+   about. A revoke naming a bound path (native, operator, or an answer's
+   permits) also removes the subject's rule on that target.
+8. **Downgrade.** A runtime before 0.9.0 cannot read a decision file that
+   holds a publisher subject or binding: it refuses the file, and every
+   decision reads `unavailable` until the file is repaired.
+9. **Limit.** On Windows the signature check accepts a chain to any root
+   the account trusts, including a root added for that account alone. While
+   the decision file is per-user, a program of the same account can also
+   rewrite that file (RIGHTS-R28 states the same limit for the log). The
+   check takes machine roots alone in the release that moves the decision
+   file into the machine service (ruling
+   decisions/RULING-2026-11-23-signer-and-logging-words.md, S4).
+
+A conversion or binding save with a written or unclear result MUST be
+counted for RIGHTS-R23's publisher report. The decision returns without
+waiting for that report. After `DecisionPolicy.Close` stops new writes, a
+decision that needs to move rules or save a binding checks applicable Blocks
+under the path and its proven publisher without a save. The result is
+`unavailable` unless the read establishes a Block or an unknown action.
+
+While this policy's change report is deferred, a native program decision,
+explanation, revision decision or batch check that uses that context MUST
+return `unavailable` before inspecting the program or its facts. An admitted
+edit MAY reuse holder and message facts already prepared for that policy.
+It MUST refuse a needed publisher move or fresh file or fact check before
+starting that work.
+
+Defaults, the elevated-callers default and meta-rule holders still read
+the caller's path subject. Held by: `go/publisher_subjects_windows_test.go`
+(tag `oa_identitytest`: real child processes bound over a named pipe, with
+identity's injected trust anchor), `go/publisher_audit_test.go` and
+`serve/publisher_grants_windows_test.go`.
+
 ### Registered actions and policy
 
 **[RIGHTS-R1] A registered action is a bounded, closed name.** The
 registered actions are the decision service's configured seed plus every
-action `RegisterAction` has added, bounded to 64 exact action strings of 128
-bytes. A registered action name MUST match `<owner>/<name>`: owner is 1..64
+action `RegisterAction` has added. The operator@1 catalogue holds up to 64
+exact action strings of 128 bytes. New app actions use the space left after
+the current installation actions. The operator@1 page includes the seed and
+registered installation actions first, then fills remaining places in action
+name order. Its rules cover the advertised actions. A rule for an action
+outside that page stays in force. A registered action name MUST match
+`<owner>/<name>`: owner is 1..64
 bytes and name 1..63 bytes of lowercase ASCII letters, digits, `.`, `_` and
 `-`, each beginning with a letter or digit. No prefix, wildcard, regex or
 unregistered action MUST imply permission. A configured account-wide default
@@ -205,8 +299,10 @@ decision-policy format `rights-decisions@7`, with canonical @2 to @6 still
 readable; a version 1 file MUST be refused. Default switch state
 (RIGHTS-R22) MUST appear only in @7. The seed may hold any bounded
 exact strings. The loader MUST refuse a file whose rules name an action
-outside the seed and its registered actions, and MUST refuse a set of
-registered actions above 64 entries.
+outside the seed and its registered actions. The retained set accommodates a
+previous 64-action catalogue beside up to 64 current installation actions.
+A larger seed or a new installation action preserves prior rules, including
+explicit Blocks.
 
 **[RIGHTS-R6] Registering an already-registered action writes nothing.**
 Native `RegisterAction` MUST add a `<owner>/<name>` action with the
@@ -237,7 +333,8 @@ designates no enforcer. It MUST read the file on every call.
 
 **[RIGHTS-R10] Field bounds and resource spelling.** Account MUST be 1..128
 bytes; program MUST be
-1..4096 bytes and absolute, or `msix:<package family name>`; action MUST be
+1..4096 bytes and absolute, or `msix:<package family name>`, or a
+publisher subject (RIGHTS-A8); action MUST be
 1..128 bytes; resource MUST be 1..1024 bytes. All MUST be valid UTF-8
 without control characters.
 
@@ -295,6 +392,59 @@ rules, MUST be refused. An oversize file, invalid Unicode, a nonregular
 node, or unsupported state MUST be refused without a replacement write. The
 parent directory belongs to the service; concurrent hostile namespace
 replacement is outside this profile.
+
+### Boxes
+
+**[RIGHTS-B1] A box is a subject, and its app's rule applies unless the
+box's own does.** A box subject is the program `box:<app>/<workspace>` that
+identity's `SubjectProgram` names for a process inside an OA box (ID-O1), and
+a rule MAY name `box:<app>`, which applies to every box of that app (sandboxing
+ruling A1). Both are stored and compared by their exact bytes with their
+account; no file identity is read for them. For a box subject's legacy
+decision, the box's own typed blocks and exact rule decide first; when none
+matches, the app-level subject's do. A box subject receives no account default
+(RIGHTS-R22). When those rules leave `not_granted`, the compiled `box-own`
+decision permits only `application.message_retain` on `app:<name>` for a box
+of an application `<name>` the runtime configures (`ConfigureBoxOwn`), after
+that application's own proof checks the box's identity, current job and kept
+or pinned image (`RULING-2026-11-30-box-own-row-default.md`). The runtime
+configures every kept declaration with both a `box` and an `agent` section
+(`RULING-2026-12-05-batch-2.md` 7(c)). The compiled defaults list one
+resource per configured application.
+The native decision audit records `box-own` as its source.
+`ExplainFor` evaluates the subject without the caller's live box proof and
+never reports `box-own` in its closed `DecisionSource`
+(`RULING-2026-11-30-open-questions.md`). For a typed decision and a consent
+admission, the box's own outcome stands unless it is `not_granted`, which
+takes the app-level outcome.
+A box rule therefore overrides its app's rule in both directions, a deny over
+an app permit and a permit over an app deny. A box is a target alone: it MUST
+NOT set, register or answer as an actor, hold or be decided a meta-rule
+(`ErrMetaHolder`, `forbidden`), and a stored meta-rule naming one is refused
+as invalid state. A box subject outside the grammar is `invalid`. An
+explanation reports `own_rule` when the app-level rule decided, and a rule
+read returns the box's own exact rule alone. The operator client sends,
+lists and compares a rule naming either box subject by its exact bytes, and
+still refuses a box as an actor. A boxed job's credential use decides on the
+job's bound subject by this clause: the box's own rule, then its app's. A rule
+on the app's image and an account default never decide it, and the legacy
+scope inversion maps no scope to a box. Every operator door on a box-admitted
+endpoint refuses a boxed caller as `forbidden`, whatever rule names its box or
+its app: rights `operator@1` and `@2`, the asks operator, permission-operator,
+notification-operator, presenter, responder and responder-wait doors,
+inference `operator@1`, `selection-operator@2` outside the caller's own
+policies, job `operator@1`, `applications/operator@1`, `application.manage`,
+`provider.manage` on `registry@1` to `@3`, `machines@1`, config `editor@1`
+and `@2`, credentials `holder@1`, and logging `source-reader@1`. A box never names a
+target whose profile's preparation reads the file it names
+(`ResourceProfile.ReadsLocalFiles`, an application-log target among them): a batch
+check refuses it `forbidden` and a permission effect `ErrBoxedFileTarget`,
+before the preparation runs. A first-use answer about a box writes its permit
+or deny for `box:<app>` (ASK-B1).
+
+Tests: `TestBoxSubjectFallsBackToItsApp`, `TestBoxSubjectIsATargetAlone`,
+`TestARuleMayNameABox`, serve `TestBoxedJobCredentialUseFollowsTheBoxThenItsApp`,
+`TestABoxNamesNoFileTarget`, `TestABoxIsAFirstUseTargetThePersonAnswers`.
 
 ### The awake lease
 
@@ -509,6 +659,22 @@ the next fresh authorization decision; effects already authorized, and
 native connection-owned awake leases, keep their separate lifetime rules
 (RIGHTS-R12).
 
+A checked report error after a save leaves the saved edit in effect. The
+caller MUST reconcile the current revision before choosing another edit.
+If the save result was unclear, the ordinary edit keeps its save and report
+errors. The separate publisher report cannot settle an ordinary edit's
+result. An edit refused at closing admission starts no save.
+
+A saved or unclear Allow keeps its answer and all save, report and pin
+release errors. The same call MUST NOT repeat that save. The caller MAY
+release a failed Allow only through the existing conditional release,
+after this policy's completed deferral proves the edit unsaved. That
+release MUST recheck the exact answer, the operator and the applicable
+completion receipts under the Book lock. A receipt that
+exists or cannot be read keeps the Allow. A stale revision keeps the Allow
+for reconciliation. Provider Allows, Undo and pairing keep their separate
+outcomes and do not release an Allow through this path.
+
 **[RIGHTS-O7] Registering and retiring an action are compare-and-set edits
 with closed outcomes.** `RegisterAction` and `RetireAction` MUST compare
 `expected_revision` inside the same atomic edit and MUST recheck operator
@@ -532,8 +698,25 @@ time in UTC, RFC 3339 with milliseconds. `SetRule` records an empty reason
 and no expiry. `SetRuleFor` records a reason of up to 256 bytes and an
 expiry `ttl_ms` after the edit time, at most one year. A rule at or past its
 expiry MUST decide `not_granted`. `ReadRule` MUST return it as `expired`
-until the next policy write removes it, then as `unknown`. The service
+until a policy write removes it, then as `unknown`. The service
 clock is the only clock; callers never supply timestamps.
+
+An automatic writer gives a program, action and resource its permit once.
+It leaves any existing rule in place, including a deny or a timed rule. A
+batch decides which targets already had rules from the start of that edit,
+including rules from a program's publisher. Clearing an expired rule in
+that edit cannot turn it into a permanent permit. The runtime records
+automatic targets so that an expired or removed permit stays absent across
+later passes and restarts. The person can explicitly allow the permission
+again. The next removal still lasts.
+
+An add-only automatic edit keeps every saved row, including expired and typed
+rows, and preserves their setter, time, reason, expiry and provenance. The
+decision uses existing rules and removal receipts from the same locked edit.
+A possible Block or typed overlap keeps the corresponding target out. An
+unclear check adds neither target. An unclear save can have committed the
+checked additions, and reports no result to record in a receipt. A later
+policy write may clear an expired row.
 
 **[RIGHTS-O9] Related first-use rules share one conditional edit.**
 `SetRulesFor` accepts one or two exact rules with the same subject, resource
@@ -669,6 +852,10 @@ the service clock once. That snapshot read is the authority linearization point.
 Results MUST carry that one revision, in input order. A stale expected revision
 MUST return conflict and no collection/item outcomes; invalid, forbidden and
 unavailable MUST return no outcomes or revision. Only permitted admits an effect.
+A checked typed batch under a publisher hold (RIGHTS-A8) may carry a
+target-local `unavailable` outcome. Each other target keeps its evaluated
+outcome from the same revision. An unevaluable Block remains subject to
+RIGHTS-R26.
 A decision conveys no lease, post-boundary cancellation or distributed rollback.
 Enforcers MUST recheck each emitted bounded page/effect, including after waiting.
 
@@ -766,7 +953,15 @@ binds: the decision's context carries the peer the receiving service bound
 (`WithBoundPeer`), that peer MUST read elevated by identity ID-H3 (Windows
 token elevation read from the named pipe at bind, never a group SID or payload
 claim), and its bound subject MUST equal the decided subject. The script-host
-exclusion does not apply to it. The person's own rule or Block for the program
+exclusion does not apply to it, except for model use: it MUST NOT cover
+`abstraction.inference/complete`, legacy or typed, for a script host, read
+from the exclusion or from identity's reviewed list with the bound peer's
+code. An elevated `python.exe` or `curl.exe` then gets ruling 40's
+person-only question like any other script host (architect ruling 40
+addendum, 2026-11-24). For the same reason a script host is never the
+elevated exemption's caller of RIGHTS-O17: its operator edits, answers and
+declarations are requests the person confirms. The person's own rule or
+Block for the program
 decides first, and turning the switch off restores asking. It writes no rule;
 `ExplainFor` names it as `account_default` `elevated-callers`, and
 `ListDefaults` reports its action as `*` with `every_resource`. A peer of
@@ -792,11 +987,16 @@ call returns, such as a lease, a live session or a durable job, MUST decide its
 rule again, asking nobody, before each renewal, input or poll, and MUST end it
 once the rule refuses: a revoke, a Block, a switched-off default and an expiry
 alike. A decision it cannot obtain MUST NOT extend it, and MUST NOT shorten
-or end it early either: it only stops extending it. The decision policy
-MUST report each committed change, before the edit returns, to every function
-added with `DecisionPolicy.OnChange`; each such owner adds one and decides
-again on it, so a revoke ends what it admitted before its reply. An expiry
-commits nothing, so each owner also decides again on its own clock. The owners
+or end it early either: it only stops extending it. Each owner adds a callback
+with `DecisionPolicy.OnChange` or `OnChangeChecked` and decides again on it.
+A successful revoke ends what it admitted before its reply. An ordinary
+edit reports its save after releasing the state lock and before returning.
+A decision that saves a publisher move or binding (RIGHTS-A8) wakes the
+policy's separate reporter. An expiry reports to the same callbacks without
+saving, and owners need no clock of their own. The policy arms one timer for
+the earliest rule expiry; a late timer reports every overdue rule in one pass,
+and `DecisionPolicy.ExpireDue` runs that pass at once, which a host calls on
+resume from sleep where Go's timers can run late. The owners
 today are the resource lease book (abstraction-resource RES-L7, RES-A1),
 the inference provider (abstraction-inference INF-A6) and the job acceptance
 provider (abstraction-job JOB-A18). The Asks owner follows the same changes
@@ -804,15 +1004,118 @@ to withdraw pending typed requests a change settled (abstraction-asks
 ASK-A13). A remote peer's
 work is decided under its mapped subject and ends the same way.
 
-The additive Go `OnChangeChecked` companion preserves the published
-`OnChange(func())` signature. All captured callbacks run after durable commit,
-including callbacks after one reports an error. A checked settlement failure
-returns through the edit's existing error/Unavailable channel: the edit stays
-committed and the operator reconciles its current revision (RIGHTS-O6).
-Unavailable is never a refusal or a rollback. Runtime inference/resource
+A changed proposal is excluded from a publisher count only if the CAS
+result establishes that replacement could not start. Every cause in a
+joined error must establish that fact. An error that can come from either
+the comparison read or the directory flush after replacement is unclear.
+An unclear ordinary edit runs the report and keeps its save error without
+adding a publisher count. A definite ordinary save failure starts no report.
+
+Ordinary edits, expiry and the publisher reporter share the same reporting
+rounds. Each round observes the counted publisher saves before and after
+running all captured callbacks in registration order. Callbacks run with no
+Rights or marker lock held. Every callback runs even when an earlier one
+fails. A newer counted save requires another round, up to eight rounds. If
+the eighth round observes another counted save, it reports incomplete
+settlement. An ordinary edit returns every error from its own report
+(RIGHTS-O6). Each report waits for publisher saves in progress and arms the
+expiry timer after its rounds. Only a stable, successful round covers a
+publisher change. A later report may cover an uncovered change. The
+publisher reporter logs its own errors and runs again only for a newly
+counted move. The additive Go `OnChangeChecked` companion preserves the
+published `OnChange(func())` signature. Runtime inference/resource
 callbacks join their requested checked pass before a successful reply and
-cancel/join before their dependencies close. Deadlines are cooperative; a
-deadline does not release a waiter while uncancellable I/O can still act.
+cancel/join before their dependencies close. Deadlines are cooperative.
+A deadline does not release a waiter while uncancellable I/O can still act.
+
+A caller saving under an outer lock MUST prepare the edit's checks before
+taking that lock and defer the policy's report before starting the pinned
+edit. The save keeps the caller's deadline. Written and unclear saves keep
+their report admission until the caller releases the locks and prepared
+resources and joins the report before replying, even after cancellation.
+The deferral joins admitted saves and uses the same reporting rounds.
+Concurrent and repeated report calls wait for the same result.
+New edits using that context are refused while the report joins. Edits
+after normal report completion are ordinary edits, subject to current
+admission.
+
+`DecisionPolicy.DeferredUnsaved` proves that this policy's completed
+deferral joined every save and every save proved it left the decision file
+unchanged. A late edit using that context invalidates the proof. A false
+result resolves neither the save nor its receipt. Callers must get this
+proof after the report with no caller lock held. It applies to one policy
+and one deferral. The check reads only the deferral's memory. A report
+error leaves the save evidence in place. Another call may have saved the
+same answer, so the Book receipt must still be checked before release
+(RIGHTS-O6).
+
+`DecisionPolicy.Close` permanently stops new edits, expiry and callback
+registration. It waits without a deadline for admitted work and reports.
+It then makes one final attempt to report any uncovered publisher saves and
+logs a failed attempt. Reads remain available through that report. Close
+then refuses new reads and waits for admitted reads to end. Concurrent and
+later Close calls share the same completion. An already captured callback
+may still run. Its owner's dependencies stay open until Close returns.
+Joined work MUST NOT call Close. The caller MUST hold no policy, Book,
+marker, provider or directory lock. The runtime owns the final receipt save
+and release of the state folder and claim (RUN-R11).
+
+**[RIGHTS-R28] Every rights change is audited in a hash chain.**
+Each edit of the decision state MUST append, before it commits, one entry
+per exact rule, typed rule and default switch it added, removed or
+changed: a sequence number, the time, the cause (`edit`, or `publisher`
+for a RIGHTS-A8 conversion), the record before and after, the previous
+entry's SHA-256 and the entry's own SHA-256 over its canonical JSON.
+Every entry also carries the SHA-256 of the decision file its edit
+commits, without the file's chain head, and an edit that changed no rule,
+typed rule or switch appends one entry of kind `state`. The decision
+state, its entries and the chain head commit as one record (ruling 49.2):
+under the state file's lock the edit appends its entries, then writes the
+state carrying the head (`audit_head`, the last entry's sequence number
+and hash). An append that fails refuses the edit and leaves the state
+unchanged, and a state that does not read refuses it too. When the log's
+last entry is not the head the state records, or names another state, the
+next edit first appends one entry of kind `state` and change `replaced`
+holding that head as its record before: a state write that failed after
+its append, a factory reset or restore, or a log that lost entries. No
+entry is removed. `VerifyAuditLog` MUST refuse with `ErrAuditBroken`,
+naming the entry, a log in which an entry was edited, removed, reordered
+or rewritten in another spelling. `AuditMatchesState` MUST also refuse
+with `ErrAuditBehindState` a decision file whose head is not the log's
+last entry, or other than the one the last entry names: an edit outside
+the policy, a removed or cut tail entry. Every writer of the decision
+state edits it under cas's lock; a file written outside that lock during
+an edit fails the edit with `ErrDecisionWrittenOutsideLock`. The log is
+`AuditLog`, held by `FileAuditLog` beside the decision file
+(`decisions.audit.jsonl`), 1 MiB per file and eight closed segments; it
+stays with the account's rights store. Recorded limit: Design C's machine
+service will keep each account's chain head and sequence in its
+SYSTEM-owned folder and compare them at verification. Until it ships the
+head lives in the decision state, and a program of the same account can
+rewrite the decision file and the whole log consistently. A factory reset
+removes the decision file without an entry. Held by:
+`go/publisher_audit_test.go` (`TestAuditEntriesChainAndTamperingIsDetected`,
+`TestAuditSegmentsKeepTheChain`), `go/audit_commit_test.go`.
+
+**[RIGHTS-R29] The runtime checks the policy against its audit.**
+Until the machine service owns the policy and audit (ruling
+decisions/RULING-2026-12-05-interim-check.md), a host
+that calls `UseIntegrityRecord` MUST compare the decision file with its
+audit at start, on each change notice of either file, and before each
+edit. `CheckIntegrity` reads both under the decision file's lock. A
+mismatch is a broken chain, a head or state the audit's last entry does
+not name, a removed audit, or an audit behind the last matched head. Each
+different mismatch is saved as due in the integrity record before any
+`replaced` entry records it, and its host writes one Activity line,
+"Permissions changed unexpectedly", and one log line, naming no program.
+A line the log refuses stays due. A policy saved before the audit, such
+as 0.8's, is the first baseline and reports nothing. Decisions keep
+following a valid policy after a mismatch; a missing or invalid policy
+keeps its existing refusal. Recorded limit: a program of the same account
+can append matching entries to the audit as it edits the policy, because the
+chain has no key, or rewrite all three files together. The check finds only
+some changes, after they happen. An audit it cannot read is a mismatch. Held by:
+`serve/runtime_rights_integrity_test.go`.
 
 **[RIGHTS-O13] An operator reads and turns default switches conditionally.**
 `ListDefaults` MUST return every configured default with its switch under one
@@ -822,6 +1125,13 @@ MUST recheck authorization after lock waiting, compare the expected revision
 and change no rule. An unconfigured name is invalid. A switch already in the
 requested state at the matching revision is a no-op that keeps the revision.
 An earlier operator@1 service returns `unknown_method`.
+
+`ListCompiledDefaults` MUST list the answering engine's compiled defaults
+with the same authorization as `ListDefaults`, rechecked before returning.
+Each entry names its policy, action and resource. A refusal carries no
+entries. This read supplies no live box proof, evaluates no decision and
+writes no state. Compiled defaults have no switch. An earlier operator@1
+service returns `unknown_method`. See `RULING-2026-11-30-open-questions.md` §1.
 
 **[RIGHTS-O14] An operator reads why a subject is decided as it is.**
 `ExplainFor(subject, action, resource)` MUST evaluate the subject on the exact
@@ -908,67 +1218,28 @@ Tests: `TestCommandLineProviderAddWaitsForThePerson`,
 `TestElevatedProviderAddIsExempt`, `TestProductStandingDeclarationIsExempt`,
 `TestCredentialApplyRuleWaitsForAllow` (serve).
 
-The architect's ruling of 2026-11-22, verbatim
-(`decisions/RULINGS-2026-11-22-owner-designs.md`, section A):
+One runtime has one exception (architect ruling 48a.1,
+`decisions/RULINGS-2026-11-24-backlog-batch.md`): the isolated runtime
+`openabstractions engine check` starts with `--engine-check`. There, and only
+there, the process that launched it, running the runtime's own program,
+edits rules directly, and RIGHTS-O17's confirmation does not apply. That
+launcher is the one editor: no Panel window, Asks presenter or exempt caller
+edits or answers there, and every other program's change is `forbidden` and
+asks nobody. The runtime takes `--engine-check` only with `--isolated`, a
+scratch runtime folder in engine check's scratch root under storage's
+temporary root, with no link or junction at it, and the isolated name that
+folder gives, and with none of the installed runtime's state folders or
+endpoint names. It opens no platform credential store (its store is `none`),
+no inference gateway, no pairing and no messaging, and reads none of the
+installation's declarations. Every rule written there lies in that runtime's
+own state folder, which the check removes when it ends.
+Tests: `TestEngineCheckRuntimesLauncherIsItsOneEditor`,
+`TestEngineCheckRuntimeAdmitsNoPanelOrPresenter`,
+`TestEngineCheckFlagRefusesWhatTheInstalledRuntimeUses`,
+`TestEngineCheckRuntimeOpensNothingOfThePersons` (serve).
 
-> ## A. Rights changes through operator programs. **0.8.1** (security review first)
->
-> The owner: "yes definetely a request with popup unless running user is admin
-> or has some other extra privelege."
->
-> **Rule.**
->
-> - Every rights mutation an operator program other than the Panel window
->   requests becomes a pending request. That covers `rights grant`,
->   `rights revoke` and `rights block`, `questions answer`, enrollment and
->   delegation changes, pairing approvals, and every other operator@ write. The
->   person confirms it in a person-only popup.
-> - The Panel's own clicks stay direct: the Panel is the person's operator
->   window. The protected-prompt work of Q14 part D (0.9.0) later hardens that
->   click.
-> - The request is typed: action, subject, resource, effect and expiry. It is
->   never free text. The service renders the popup from its catalogue words,
->   e.g. "Let the command line give OpenCode permission to download?", with
->   Allow / Not now.
-> - The command line waits within its wait (default 60 s, `--wait`). It then
->   returns `pending` with the request id. `openabstractions rights requests`
->   lists and follows requests.
-> - A request expires after 10 minutes. Allow applies exactly that change,
->   once.
-> - Every applied change, prompted or exempt, writes an Activity line with
->   Undo.
->
-> **"Admin or other extra privilege", precisely.** The caller's own process
-> token, read from the connection (never claimed by the caller), is:
->
-> - on Windows: elevated, meaning High integrity or above with
->   `TokenElevationTypeFull`. This is the same predicate as the elevated-callers
->   ruling of 2026-11-10. Membership of the Administrators group does not
->   count: at Medium integrity it is deny-only;
-> - on macOS and Linux: effective uid 0, as under sudo.
->
-> Nothing else counts as extra privilege: no group, no individual Windows
-> privilege, no OA role. The exemption follows the existing `elevated-callers`
-> account default, which the person can switch off ("Ask even when running as
-> administrator").
->
-> **The elevated agent case.** Claude Code started from an elevated terminal
-> runs `openabstractions rights grant`. Its token is elevated, so the change
-> applies without a popup, with the Activity line "Rights changed by the
-> command line running as administrator" and Undo.
->
-> This doesn't reopen the hole. An elevated process already holds full control
-> of the machine, including OA's own rights files. OA's prompts cannot contain
-> it, and the person approved that elevation at UAC.
->
-> The hole the owner closed is the common one: a Medium-integrity agent shell
-> granting itself rights. That now always prompts.
->
-> **Challenge noted for the owner.** An elevated terminal can live for hours,
-> and an agent started in it inherits the exemption without the person
-> thinking about it. This is acceptable given the reasoning above.
-> Recommendation: keep the exemption, and keep the switch visible on the
-> Permissions page.
+RIGHTS-O17 applies the architect's ruling in
+`decisions/RULINGS-2026-11-22-owner-designs.md`, section A.
 
 **[RIGHTS-E1] The permit outcomes.** Only `permitted` permits resource
 access. `denied` is an explicit exact deny. `not_granted` means no
@@ -1084,6 +1355,3 @@ their existing owners. This record adds no definition registration/list service.
   is the request's own lifetime (RIGHTS-R12).
 - Server authenticity: a reachable endpoint alone is not server trust,
   and this page builds no boundary for it (RIGHTS-A4).
-- Publisher subjects: no subject form names a signer or publisher key; the
-  identity publisher evidence it needs (identity audit P0-1, P0-2) is
-  missing.

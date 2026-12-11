@@ -130,6 +130,13 @@
       "class": "read",
       "contract": "abstraction.rights/operator@1",
       "idempotency_key": "",
+      "method": "ListCompiledDefaults",
+      "trait": "readonly"
+    },
+    {
+      "class": "read",
+      "contract": "abstraction.rights/operator@1",
+      "idempotency_key": "",
       "method": "ListDefaults",
       "trait": "readonly"
     },

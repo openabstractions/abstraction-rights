@@ -6,7 +6,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 type receiver struct {
@@ -20,7 +20,7 @@ func (r *receiver) caller() (wire.Subject, *identity.Peer, error) {
 	if e != nil {
 		return wire.Subject{}, nil, e
 	}
-	s, e := client.SubjectFromPeer(p)
+	s, e := enforce.SubjectFromPeer(p)
 	return s, p, e
 }
 func (r *receiver) Decide(action, resource string) (wire.Decision, error) {

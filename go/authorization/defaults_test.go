@@ -2,7 +2,9 @@ package authorization
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"reflect"
 	"sync/atomic"
 	"testing"
 
@@ -10,6 +12,68 @@ import (
 	rights "github.com/openabstractions/abstraction-rights/go"
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
+
+func TestOperatorCompiledDefaultsOverTheWire(t *testing.T) {
+	const action = "abstraction.facade/application.message_retain"
+	want := wire.CompiledDefault{Name: "box-own", Action: action, Resource: "app:opencode"}
+	for _, configured := range []bool{false, true} {
+		name := "unconfigured"
+		if configured {
+			name = "configured"
+		}
+		t.Run(name, func(t *testing.T) {
+			p, err := rights.LoadDecisionPolicy(filepath.Join(t.TempDir(), "compiled-defaults.json"), []string{action})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var proofs atomic.Int32
+			if configured {
+				if err := p.ConfigureBoxOwn([]rights.BoxOwn{{App: "opencode", Proved: func(context.Context, wire.Subject) bool {
+					proofs.Add(1)
+					return false
+				}}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := p.OperatorSnapshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var authorizations, refuseAt atomic.Int32
+			_, _, op, _ := liveOperator(t, p, func(context.Context, *identity.Peer) error {
+				n := authorizations.Add(1)
+				if limit := refuseAt.Load(); limit > 0 && n >= limit {
+					return ErrOperatorForbidden
+				}
+				return nil
+			})
+			page, err := op.ListCompiledDefaultsContext(t.Context())
+			if err != nil || page.Outcome != wire.PolicyPageOutcomePage {
+				t.Fatal(page, err)
+			}
+			if configured && (len(page.Defaults) != 1 || page.Defaults[0] != want) || !configured && len(page.Defaults) != 0 {
+				t.Fatalf("compiled defaults: %+v", page)
+			}
+			for _, request := range []int32{1, 2} {
+				authorizations.Store(0)
+				refuseAt.Store(request)
+				page, err = op.ListCompiledDefaultsContext(t.Context())
+				if err != nil || page.Outcome != wire.PolicyPageOutcomeForbidden || len(page.Defaults) != 0 || authorizations.Load() != request {
+					t.Fatalf("refusal at authorization %d: %+v %v", request, page, err)
+				}
+			}
+			cancelled, cancel := context.WithCancel(t.Context())
+			cancel()
+			if _, err := op.ListCompiledDefaultsContext(cancelled); !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancelled compiled defaults read: %v", err)
+			}
+			after, err := p.OperatorSnapshot()
+			if err != nil || !reflect.DeepEqual(before, after) || proofs.Load() != 0 {
+				t.Fatalf("compiled defaults read evaluated live proof or changed policy: %v", err)
+			}
+		})
+	}
+}
 
 // RIGHTS-O13: ListDefaults and SetDefault cross the operator wire under
 // operator authorization; a switch turned off refuses the caller's next

@@ -16,6 +16,7 @@ import (
 	rights "github.com/openabstractions/abstraction-rights/go"
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 const nativeProfile = "example.native/targets@1"
@@ -31,10 +32,10 @@ func nativeSelection(kind wire.ResourceSelectorKind, name string) wire.Permissio
 	}
 	return s
 }
-func selectorNativeFixture(t *testing.T) (*rights.DecisionPolicy, *client.Client, *client.SelectorOperator, wire.Subject) {
+func selectorNativeFixture(t *testing.T) (*rights.DecisionPolicy, *wire.SelectorAuthorizationClient, *client.SelectorOperator, wire.Subject) {
 	t.Helper()
 	p, endpoint, s := selectorNativeFixtureWith(t, bytes.Equal, nil, nil)
-	return p, client.New(endpoint), client.NewSelectorOperator(endpoint), s
+	return p, wire.NewSelectorAuthorizationClient(listen.FrameClient{Endpoint: endpoint}), client.NewSelectorOperatorWithTransport(listen.FrameClient{Endpoint: endpoint}), s
 }
 
 // selectorNativeFixtureWith serves the native test permission with the given
@@ -76,7 +77,7 @@ func selectorNativeFixtureWith(t *testing.T, equal func([]byte, []byte) bool, li
 		t.Fatal(err)
 	}
 	if err = h.EnableSelectorEnforcer(func(_ context.Context, peer *identity.Peer, selection wire.PermissionSelection) bool {
-		actual, err := client.SubjectFromPeer(peer)
+		actual, err := enforce.SubjectFromPeer(peer)
 		return err == nil && actual == s && selection.Permission == definitionKey(definition)
 	}); err != nil {
 		t.Fatal(err)
@@ -102,7 +103,7 @@ func definitionKey(d wire.SelectorPermissionDefinition) wire.PermissionKey {
 func TestSelectorNativeDiscoveryEditsAndGuardedBatch(t *testing.T) {
 	_, reader, operator, subject := selectorNativeFixture(t)
 	ctx := context.Background()
-	defs, err := reader.ListPermissionDefinitionsContext(ctx, "", 1)
+	defs, err := reader.WithContext(ctx).ListPermissionDefinitions("", 1)
 	if err != nil || defs.Outcome != wire.PolicyPageOutcomePage || len(defs.Definitions) != 1 || !defs.Complete {
 		t.Fatal(defs, err)
 	}
@@ -122,18 +123,18 @@ func TestSelectorNativeDiscoveryEditsAndGuardedBatch(t *testing.T) {
 	}
 	key := all.Permission
 	request := wire.CheckBatchRequest{ExpectedRevision: block.Revision, CollectionAdmission: &key, Resources: []wire.ConcreteResource{{Permission: key, Target: nativeTarget("captured", "alpha")}, {Permission: key, Target: nativeTarget("captured", "beta")}}}
-	decision, err := reader.CheckBatchForContext(ctx, subject, request)
+	decision, err := reader.WithContext(ctx).CheckBatchFor(subject, request)
 	if err != nil || decision.Outcome != wire.BatchCheckOutcomeChecked || *decision.CollectionOutcome != wire.DecisionOutcomePermitted || decision.Outcomes[0] != wire.DecisionOutcomeDenied || decision.Outcomes[1] != wire.DecisionOutcomePermitted {
 		t.Fatal(decision, err)
 	}
 	request.ExpectedRevision = edit.Revision
-	decision, err = reader.CheckBatchForContext(ctx, subject, request)
+	decision, err = reader.WithContext(ctx).CheckBatchFor(subject, request)
 	if err != nil || decision.Outcome != wire.BatchCheckOutcomeConflict || len(decision.Outcomes) != 0 {
 		t.Fatal(decision, err)
 	}
 	// Apps cannot submit captured target evidence through a direct request.
 	request.ExpectedRevision = ""
-	decision, err = reader.CheckBatchContext(ctx, request)
+	decision, err = reader.WithContext(ctx).CheckBatch(request)
 	if err != nil || decision.Outcome != wire.BatchCheckOutcomeInvalid {
 		t.Fatal(decision, err)
 	}
@@ -147,7 +148,7 @@ func TestSelectorNativeDiscoveryEditsAndGuardedBatch(t *testing.T) {
 		t.Fatal(removed, err)
 	}
 	request.ExpectedRevision = removed.Revision
-	decision, err = reader.CheckBatchForContext(ctx, subject, request)
+	decision, err = reader.WithContext(ctx).CheckBatchFor(subject, request)
 	if err != nil || decision.Outcomes[0] != wire.DecisionOutcomePermitted {
 		t.Fatal(decision, err)
 	}

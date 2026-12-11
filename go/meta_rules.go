@@ -52,30 +52,43 @@ type metaPreparation struct {
 	ready  bool
 }
 
-// The multi-owner refresh has its own cap; each policy read retains RIGHTS-R2.
-const metaHolderRefreshBudget = 5 * time.Second
-
 // PrepareMetaHolderContext refreshes facts for one outer admission. Call it
 // freshly at each authenticated request entry. The returned context belongs to
 // that operation only; nested policy and Book checks reuse its atomic facts.
 // It must be called before taking policy or Book locks. Nil configuration keeps
 // existing hosts unchanged. Re-entry during refresh refuses as unavailable.
 func (p *DecisionPolicy) PrepareMetaHolderContext(ctx context.Context) (context.Context, error) {
+	finish := p.lifetime.beginRead()
+	if finish == nil {
+		return ctx, errDecisionPolicyClosing
+	}
+	defer finish()
+	return p.prepareMetaHolderAdmitted(ctx)
+}
+
+func (p *DecisionPolicy) prepareMetaHolderAdmitted(ctx context.Context) (context.Context, error) {
 	if ctx.Err() != nil {
 		return ctx, fmt.Errorf("%w: %v", ErrMetaHolderUnavailable, ctx.Err())
 	}
-	if prior, ok := ctx.Value(metaPreparationKey{}).(metaPreparation); ok && prior.policy == p && !prior.ready {
+	prior, hasPrior := ctx.Value(metaPreparationKey{}).(metaPreparation)
+	hasPrior = hasPrior && prior.policy == p
+	if hasPrior && !prior.ready {
 		return ctx, ErrMetaHolderUnavailable
+	}
+	if p.guardsDeferredChange(ctx) {
+		if hasPrior {
+			return ctx, nil
+		}
+		if p.RefreshMetaHolder != nil {
+			return ctx, errDeferredChangeNeedsPreparation
+		}
 	}
 	preparing := context.WithValue(ctx, metaPreparationKey{}, metaPreparation{policy: p})
 	if p.RefreshMetaHolder != nil {
-		bounded, cancel := context.WithTimeout(preparing, metaHolderRefreshBudget)
-		defer cancel()
-		if err := p.RefreshMetaHolder(bounded); err != nil {
+		// The refresh runs within its caller's context and sets no
+		// deadline of its own.
+		if err := p.RefreshMetaHolder(preparing); err != nil {
 			return ctx, fmt.Errorf("%w: %v", ErrMetaHolderUnavailable, err)
-		}
-		if bounded.Err() != nil {
-			return ctx, fmt.Errorf("%w: %v", ErrMetaHolderUnavailable, bounded.Err())
 		}
 	}
 	if ctx.Err() != nil {
@@ -94,7 +107,7 @@ func (p *DecisionPolicy) prepareMetaOperation(ctx context.Context, action, resou
 		}
 		return ctx, ctx.Err()
 	}
-	return p.PrepareMetaHolderContext(ctx)
+	return p.prepareMetaHolderAdmitted(ctx)
 }
 
 // Cancellation and preparation re-entry disclose no policy state. An ordinary
@@ -102,6 +115,9 @@ func (p *DecisionPolicy) prepareMetaOperation(ctx context.Context, action, resou
 func (p *DecisionPolicy) preparationStopsRead(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
+	}
+	if errors.Is(err, errDeferredChangeNeedsPreparation) {
+		return true
 	}
 	if ctx.Err() != nil {
 		p.logUnavailable("meta-holder", err)
@@ -127,7 +143,7 @@ func afterMetaPreparation(result legacyExplanation, err error) legacyExplanation
 	if err == nil || result.Outcome == wire.DecisionOutcomeDenied || result.Outcome == wire.DecisionOutcomeUnknownAction {
 		return result
 	}
-	return legacyExplanation{wire.DecisionExplanation{Outcome: wire.DecisionOutcomeUnavailable}}
+	return legacyExplanation{DecisionExplanation: wire.DecisionExplanation{Outcome: wire.DecisionOutcomeUnavailable}}
 }
 
 // refuseHolder refuses writing a class-scoped meta permit for the service's
@@ -135,7 +151,7 @@ func afterMetaPreparation(result legacyExplanation, err error) legacyExplanation
 // cleanup takes permits the holder set, and those programs set the person's
 // own rules.
 func (p *DecisionPolicy) refuseHolder(subject wire.Subject, action, resource string, permit *bool) error {
-	if remoteSubject(subject) && IsMetaRule(action, resource) {
+	if (remoteSubject(subject) || boxSubject(subject) || publisherSubject(subject)) && IsMetaRule(action, resource) {
 		return ErrMetaHolder
 	}
 	if permit == nil || !*permit || !IsMetaRule(action, resource) {
@@ -163,7 +179,7 @@ func (p *DecisionPolicy) metaHolderDecision(s wire.Subject, action, resource str
 	if !IsMetaRule(action, resource) {
 		return 0, false
 	}
-	if remoteSubject(s) || s.Account == p.native.Account && identity.SameSubjectProgram(s.Program, p.native.Program) {
+	if remoteSubject(s) || boxSubject(s) || publisherSubject(s) || s.Account == p.native.Account && identity.SameSubjectProgram(s.Program, p.native.Program) {
 		return wire.DecisionOutcomeForbidden, true
 	}
 	if p.MetaHolder != nil {
@@ -190,7 +206,7 @@ func IsMetaRule(action, resource string) bool {
 func setByHolder(r decisionRule, holder wire.Subject, key programKeys) bool {
 	return r.SetBy.Account == holder.Account &&
 		identity.SameNormalizedSubjectProgramKeyed(r.SetBy.Program, holder.Program,
-			func() string { return key(r.SetBy.Program) }, func() string { return key(holder.Program) })
+			func() string { return key(r.SetBy.Program, false) }, func() string { return key(holder.Program, false) })
 }
 
 // liveMeta is the holder's meta-rule in force at now: an unexpired permit.
@@ -264,10 +280,15 @@ func (p *DecisionPolicy) ChangeRulesUnderAnswer(holder, target wire.Subject, act
 
 // ChangeRulesUnderAnswerContext preserves the actual answer admission context.
 func (p *DecisionPolicy) ChangeRulesUnderAnswerContext(ctx context.Context, holder, target wire.Subject, actions []string, resource, why, questionID string, authorize func() error) (wire.PolicyEdit, error) {
-	return p.changeRulesUnderAnswer(ctx, holder, target, actions, resource, why, questionID, authorize, 2, nil)
+	work, err := p.beginDecisionEdit(ctx)
+	if err != nil {
+		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeUnavailable}, err
+	}
+	defer work.finish()
+	return p.changeRulesUnderAnswer(ctx, work, holder, target, actions, resource, why, questionID, authorize, 2, nil)
 }
 
-func (p *DecisionPolicy) changeRulesUnderAnswer(ctx context.Context, holder, target wire.Subject, actions []string, resource, why, questionID string, authorize func() error, limit int, observe func(decisionFile, string)) (wire.PolicyEdit, error) {
+func (p *DecisionPolicy) changeRulesUnderAnswer(ctx context.Context, work *decisionEditAdmission, holder, target wire.Subject, actions []string, resource, why, questionID string, authorize func() error, limit int, observe func(decisionFile, string)) (wire.PolicyEdit, error) {
 	if len(actions) > limit || (questionID != "" && !boundedDecisionString(questionID, 128)) || (len(actions) == 0 && questionID != "") {
 		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeInvalid}, nil
 	}
@@ -312,7 +333,7 @@ func (p *DecisionPolicy) changeRulesUnderAnswer(ctx context.Context, holder, tar
 	}
 	result := wire.PolicyEdit{}
 	noWrite := errors.New("rights: holder edit without write")
-	err = p.changeContext(ctx, func(data []byte) ([]byte, error) {
+	err = work.save(ctx, func(data []byte) ([]byte, error) {
 		result = wire.PolicyEdit{}
 		for _, guard := range guards {
 			if err := guard(); err != nil {
@@ -355,7 +376,7 @@ func (p *DecisionPolicy) changeRulesUnderAnswer(ctx context.Context, holder, tar
 			result.Outcome = wire.PolicyEditOutcomeForbidden
 			return nil, ErrNoMetaRule
 		}
-		skip := make([]bool, len(actions))
+		prior := make([]decisionRule, len(actions))
 		for i, action := range actions {
 			if current, found := decidingRule(f.Rules, target, action, resource, now, key); found && !expired(current, now) {
 				result.Revision = p.revision(f)
@@ -365,10 +386,12 @@ func (p *DecisionPolicy) changeRulesUnderAnswer(ctx context.Context, holder, tar
 					result.Outcome = wire.PolicyEditOutcomeConflict
 					return nil, noWrite
 				}
-				if !setByHolder(current, holder, key) {
-					skip[i] = true
-				} // the person's own permit stands
+				prior[i] = current
 			}
+		}
+		binding, err := p.runtimeHostBinding(f, resource, len(actions) != 0, "")
+		if err != nil {
+			return nil, err
 		}
 		renewed := meta
 		renewed.Expires = stamp(now.Add(MetaRuleLapse))
@@ -379,11 +402,14 @@ func (p *DecisionPolicy) changeRulesUnderAnswer(ctx context.Context, holder, tar
 		}
 		cascadeMeta(&f, meta, &renewed, key)
 		for i, action := range actions {
-			if skip[i] {
+			// A person's own live permit stands. A bound permit for a
+			// previous registration is inert and no longer reserves it.
+			if current := prior[i]; current.Permit && !setByHolder(current, holder, key) &&
+				(current.HostBinding == "" || current.HostBinding == binding) {
 				continue
 			}
 			permit := true
-			if _, err := applyDecisionRule(&f, target, action, resource, ruleChange{permit: &permit, by: holder, at: now, ttl: MetaRuleLapse, why: why, exact: true, questionID: questionID}); err != nil {
+			if _, err := applyDecisionRule(&f, target, action, resource, ruleChange{permit: &permit, by: holder, at: now, ttl: MetaRuleLapse, why: why, exact: true, questionID: questionID, hostBinding: binding}); err != nil {
 				return nil, err
 			}
 		}

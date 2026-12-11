@@ -36,10 +36,11 @@ func validDecisionOrder(o *decisionOrder) bool {
 	return o != nil && lowerHex(o.Epoch, 32) && o.Sequence >= 0
 }
 func revisionContent(f decisionFile) decisionFile {
-	if f.Order != nil {
+	if f.Order != nil || f.Profile == hostDecisionProfile {
 		f.Profile = DecisionProfile
 		f.Order = nil
 	}
+	f.AuditHead = nil
 	return f
 }
 func (p *DecisionPolicy) configuration(label string) string {
@@ -47,7 +48,9 @@ func (p *DecisionPolicy) configuration(label string) string {
 		Label                                          string
 		Seed                                           []string
 		Definitions, Defaults, Account, DefaultAccount string
-	}{label, p.seed, p.Definitions.DefinitionDigest(), p.defaultsDigest(), p.native.Account, p.defaultAccount})
+		BoxOwn                                         bool     `json:"box_own,omitempty"`
+		Installation                                   []string `json:"installation,omitempty"`
+	}{label, p.seed, p.Definitions.DefinitionDigest(), p.defaultsDigest(), p.native.Account, p.defaultAccount, len(p.boxOwn) != 0, p.installationActions})
 	h := sha256.Sum256(data)
 	return hex.EncodeToString(h[:])
 }
@@ -58,6 +61,11 @@ func (p *DecisionPolicy) configuration(label string) string {
 // no policy fields afterwards. The library hashes this label with actual config.
 // Profile7 content hashes survive metadata migration; legacy2..6 canonicalize once.
 func (p *DecisionPolicy) EnableRevisionDecisions(label string) error {
+	work := p.lifetime.beginWork()
+	if work == nil {
+		return errDecisionPolicyClosing
+	}
+	defer work.finish()
 	if len(label) == 0 || len(label) > 128 {
 		return errors.New("rights: invalid revision configuration label")
 	}
@@ -80,7 +88,7 @@ func (p *DecisionPolicy) EnableRevisionDecisions(label string) error {
 	if _, err := rand.Read(epoch[:]); err != nil {
 		return err
 	}
-	err := p.change(func(data []byte) ([]byte, error) {
+	err := p.changeAdmitted(context.Background(), func(data []byte) ([]byte, error) {
 		f, err := p.decodeDecision(data)
 		if err != nil {
 			return nil, err
@@ -88,7 +96,9 @@ func (p *DecisionPolicy) EnableRevisionDecisions(label string) error {
 		if f.Order != nil {
 			return data, nil
 		}
-		f.Profile = orderedDecisionProfile
+		if f.Profile != hostDecisionProfile {
+			f.Profile = orderedDecisionProfile
+		}
 		f.Order = &decisionOrder{Epoch: hex.EncodeToString(epoch[:])}
 		return json.Marshal(f)
 	})
@@ -111,23 +121,32 @@ func (p *DecisionPolicy) orderChange(data, next []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if old.Order == nil {
+	if old.Order == nil && old.Profile != hostDecisionProfile {
 		return next, nil
 	}
 	var f decisionFile
 	if err = json.Unmarshal(next, &f); err != nil {
 		return nil, err
 	}
-	// Existing writers set Profile7; restore the private metadata here.
+	// Ordinary writers set @7. Keep adoption once the file has reached @9.
+	if old.Profile == hostDecisionProfile {
+		f.Profile = hostDecisionProfile
+	}
+	if old.Order == nil {
+		return json.Marshal(f)
+	}
+	// A profile-only adoption is a real write, even with no host permits.
 	a, _ := json.Marshal(revisionContent(old))
 	b, _ := json.Marshal(revisionContent(f))
-	if bytes.Equal(a, b) {
+	if bytes.Equal(a, b) && (f.Profile != hostDecisionProfile || old.Profile == hostDecisionProfile) {
 		return data, nil
 	}
 	if old.Order.Sequence == math.MaxInt64 {
 		return nil, errors.New("rights: decision order exhausted")
 	}
-	f.Profile = orderedDecisionProfile
+	if f.Profile != hostDecisionProfile {
+		f.Profile = orderedDecisionProfile
+	}
 	f.Order = &decisionOrder{Epoch: old.Order.Epoch, Sequence: old.Order.Sequence + 1}
 	return json.Marshal(f)
 }
@@ -162,7 +181,12 @@ func (p *DecisionPolicy) CheckLegacyOperationAtLeastRevisionContext(ctx context.
 	refusal := func(out wire.DecisionOutcome) wire.RevisionDecision {
 		return wire.RevisionDecision{Decision: wire.Decision{Outcome: out}}
 	}
-	if ctx.Err() != nil {
+	finish := p.lifetime.beginRead()
+	if finish == nil {
+		return refusal(wire.DecisionOutcomeUnavailable)
+	}
+	defer finish()
+	if ctx.Err() != nil || p.deferredNativeDecision(ctx, subject) != nil {
 		return refusal(wire.DecisionOutcomeUnavailable)
 	}
 	s, err := NormalizeDecisionSubject(subject)
@@ -182,7 +206,8 @@ func (p *DecisionPolicy) CheckLegacyOperationAtLeastRevisionContext(ctx context.
 	if p.preparationStopsRead(ctx, preparationErr) {
 		return refusal(wire.DecisionOutcomeUnavailable)
 	}
-	f, revision, err := p.readDecisionContext(ctx)
+	ctx = p.withRuleSubject(ctx, s, req.LegacyAction, req.LegacyResource)
+	f, revision, err := p.readDecisionAdmitted(ctx)
 	if err != nil || f.Order == nil {
 		return refusal(wire.DecisionOutcomeUnavailable)
 	}
@@ -194,6 +219,7 @@ func (p *DecisionPolicy) CheckLegacyOperationAtLeastRevisionContext(ctx context.
 		}
 	}
 	d := p.afterMetaPreparation(p.legacyOperationExplained(ctx, f, revision, s, req, p.now()), preparationErr).decision()
+	d = p.decideBoxOwn(ctx, s, req, d)
 	if d.PolicyRevision == "" {
 		return wire.RevisionDecision{Decision: d}
 	}

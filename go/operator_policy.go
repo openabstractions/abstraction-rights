@@ -25,11 +25,13 @@ func (p *DecisionPolicy) revision(f decisionFile) string {
 	f = revisionContent(f)
 	//unchecked: data only feeds the revision hash below, never a returned payload; its fields are plain marshalable data
 	data, _ := json.Marshal(struct {
-		Seed        []string     `json:"seed"`
-		File        decisionFile `json:"file"`
-		Definitions string       `json:"definitions,omitempty"`
-		Defaults    string       `json:"defaults,omitempty"`
-	}{p.seed, f, p.Definitions.DefinitionDigest(), p.defaultsDigest()})
+		Seed         []string     `json:"seed"`
+		File         decisionFile `json:"file"`
+		Definitions  string       `json:"definitions,omitempty"`
+		Defaults     string       `json:"defaults,omitempty"`
+		BoxOwn       bool         `json:"box_own,omitempty"`
+		Installation []string     `json:"installation,omitempty"`
+	}{p.seed, f, p.Definitions.DefinitionDigest(), p.defaultsDigest(), len(p.boxOwn) != 0, p.installationActions})
 	sum := sha256.Sum256(data)
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
@@ -37,15 +39,54 @@ func publicRule(r decisionRule) wire.PolicyRule {
 	return wire.PolicyRule{Subject: r.Subject, Action: r.Action, Resource: r.Resource, Permit: r.Permit}
 }
 func (p *DecisionPolicy) OperatorSnapshot() (PolicySnapshot, error) {
-	f, revision, err := p.readDecision()
+	return p.operatorSnapshot(false)
+}
+
+// OperatorPageSnapshot projects the full policy for the operator@1 page.
+// The durable revision still covers rules outside this bounded view.
+func (p *DecisionPolicy) OperatorPageSnapshot() (PolicySnapshot, error) {
+	return p.operatorSnapshot(true)
+}
+
+func (p *DecisionPolicy) operatorSnapshot(bounded bool) (PolicySnapshot, error) {
+	finish := p.lifetime.beginRead()
+	if finish == nil {
+		return PolicySnapshot{}, errDecisionPolicyClosing
+	}
+	defer finish()
+	f, revision, err := p.readDecisionAdmitted(context.Background())
 	if err != nil {
 		return PolicySnapshot{}, err
 	}
 	result := PolicySnapshot{Revision: revision, Catalog: p.catalogue(f), Rules: []wire.PolicyRule{}}
+	if bounded && len(result.Catalog) > MaxDecisionActions {
+		result.Catalog = p.boundedOperatorCatalogue(result.Catalog)
+	}
 	for _, r := range f.Rules {
-		result.Rules = append(result.Rules, publicRule(r))
+		if !bounded || slices.Contains(result.Catalog, r.Action) {
+			result.Rules = append(result.Rules, publicRule(r))
+		}
 	}
 	return result, nil
+}
+
+func (p *DecisionPolicy) boundedOperatorCatalogue(catalogue []string) []string {
+	result := slices.Clone(p.seed)
+	for _, action := range p.installationActions {
+		if slices.Contains(catalogue, action) {
+			result = append(result, action)
+		}
+	}
+	for _, action := range catalogue {
+		if len(result) == MaxDecisionActions {
+			break
+		}
+		if !slices.Contains(result, action) {
+			result = append(result, action)
+		}
+	}
+	slices.Sort(result)
+	return result
 }
 
 // PolicyObservationState is an invalidation snapshot, with no permission lease.
@@ -60,7 +101,12 @@ type PolicyObservationState struct {
 // ObservePolicyStateContext reads revision and all expiry boundaries from one
 // immutable policy read. The service owns notifications and confirms authority.
 func (p *DecisionPolicy) ObservePolicyStateContext(ctx context.Context) (PolicyObservationState, error) {
-	f, revision, err := p.readDecisionContext(ctx)
+	finish := p.lifetime.beginRead()
+	if finish == nil {
+		return PolicyObservationState{}, errDecisionPolicyClosing
+	}
+	defer finish()
+	f, revision, err := p.readDecisionAdmitted(ctx)
 	if err != nil {
 		return PolicyObservationState{}, err
 	}
@@ -100,14 +146,18 @@ func (p *DecisionPolicy) ObservePolicyStateContext(ctx context.Context) (PolicyO
 
 // RuleEdit is one conditional edit of an exact rule. A nil Permit revokes. By is
 // the subject the receiving service established for the editing party. Exact
-// compares Why and the resulting expiry as well as Permit when deciding whether
-// the edit is a no-op; SetRule leaves it false.
+// compares Why and the resulting expiry as well as Permit in a conditional
+// edit; SetRule leaves it false. EnsureRules and EnsureRulesExcept use Exact
+// for an add-only edit that preserves all saved rows.
 type RuleEdit struct {
 	Permit *bool
 	By     wire.Subject
 	TTL    time.Duration
 	Why    string
 	Exact  bool
+	// HostBinding is private provenance for Runtime-written host permits.
+	// Explicit operator edits must leave it empty.
+	HostBinding string
 	// PreserveOtherSetter is for bounded delegated answers, which may never
 	// replace a person's live rule. Explicit operator edits leave it false.
 	PreserveOtherSetter bool
@@ -132,6 +182,11 @@ func (p *DecisionPolicy) EditRule(expected string, subject wire.Subject, action,
 // Completion proofs survive removal so an old answered Allow cannot replay.
 // A lost reply requires reconciliation before selecting another revision.
 func (p *DecisionPolicy) RemoveRemoteSubjectContext(ctx context.Context, expected string, subject wire.Subject, authorize func() error) (wire.PolicyEdit, error) {
+	work, admissionErr := p.beginDecisionEdit(ctx)
+	if admissionErr != nil {
+		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeUnavailable}, admissionErr
+	}
+	defer work.finish()
 	s, err := NormalizeDecisionSubject(subject)
 	if err != nil || !remoteSubject(s) || s.Account != p.native.Account || !boundedDecisionString(expected, 128) {
 		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeInvalid}, err
@@ -144,7 +199,7 @@ func (p *DecisionPolicy) RemoveRemoteSubjectContext(ctx context.Context, expecte
 	}
 	result := wire.PolicyEdit{}
 	noWrite := errors.New("rights: remote removal without write")
-	err = p.changeContext(ctx, func(data []byte) ([]byte, error) {
+	err = work.save(ctx, func(data []byte) ([]byte, error) {
 		result = wire.PolicyEdit{}
 		if err := authorize(); err != nil {
 			return nil, err
@@ -200,9 +255,17 @@ func (p *DecisionPolicy) ChangeRule(expected string, subject wire.Subject, actio
 
 // ChangeRuleContext is ChangeRule with the outer admission's cancellation.
 func (p *DecisionPolicy) ChangeRuleContext(ctx context.Context, expected string, subject wire.Subject, action, resource string, edit RuleEdit, authorize func() error) (wire.PolicyEdit, error) {
-	if edit.Permit != nil {
-		return p.changeRules(ctx, expected, []wire.PolicyRule{{Subject: subject, Action: action, Resource: resource, Permit: *edit.Permit}}, edit, authorize, nil)
+	if edit.HostBinding != "" {
+		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeInvalid}, nil
 	}
+	if edit.Permit != nil {
+		return p.changeRules(ctx, expected, []wire.PolicyRule{{Subject: subject, Action: action, Resource: resource, Permit: *edit.Permit}}, edit, authorize)
+	}
+	work, admissionErr := p.beginDecisionEdit(ctx)
+	if admissionErr != nil {
+		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeUnavailable}, admissionErr
+	}
+	defer work.finish()
 	// A revoke names the stored rule as it is; a written rule's subject must
 	// have a spelling that can still match once its file appears. The setter
 	// is provenance and matches nothing.
@@ -244,7 +307,7 @@ func (p *DecisionPolicy) ChangeRuleContext(ctx context.Context, expected string,
 			result.Current = &current
 		}
 	}
-	err = p.changeContext(ctx, func(data []byte) ([]byte, error) {
+	err = work.save(ctx, func(data []byte) ([]byte, error) {
 		result = wire.PolicyEdit{}
 		if err := authorize(); err != nil {
 			return nil, err
@@ -285,28 +348,59 @@ func (p *DecisionPolicy) ChangeRuleContext(ctx context.Context, expected string,
 	return result, nil
 }
 
-// ReadRule returns the rule that decides one target, with its provenance:
-// the rule Decide reads (decidingRule). Callers authorize first.
+// ReadRule returns the saved rule for one target, with its public provenance.
+// Callers authorize first.
 func (p *DecisionPolicy) ReadRule(subject wire.Subject, action, resource string) wire.RuleRead {
+	read, _ := p.ReadRuleForRestore(context.Background(), subject, action, resource)
+	return read
+}
+
+// ReadRuleForRestore gives an authorized service the saved rule and whether
+// it can be copied without discarding the host binding. Both come from one
+// policy revision. Only a live rule whose name-keyed standing is known
+// qualifies. Use the returned revision when committing a change based on it.
+func (p *DecisionPolicy) ReadRuleForRestore(ctx context.Context, subject wire.Subject, action, resource string) (wire.RuleRead, bool) {
+	finish := p.lifetime.beginRead()
+	if finish == nil {
+		return wire.RuleRead{Outcome: wire.RuleReadOutcomeUnavailable}, false
+	}
+	defer finish()
+	if ctx.Err() != nil || p.deferredNativeDecision(ctx, subject) != nil {
+		return wire.RuleRead{Outcome: wire.RuleReadOutcomeUnavailable}, false
+	}
 	s, err := NormalizeDecisionSubject(subject)
 	if err != nil || !ValidDecisionQuery(action, resource) {
-		return wire.RuleRead{Outcome: wire.RuleReadOutcomeInvalid}
+		return wire.RuleRead{Outcome: wire.RuleReadOutcomeInvalid}, false
 	}
-	f, revision, err := p.readDecision()
+	f, revision, err := p.readDecisionAdmitted(ctx)
 	if err != nil {
-		return wire.RuleRead{Outcome: wire.RuleReadOutcomeUnavailable}
+		return wire.RuleRead{Outcome: wire.RuleReadOutcomeUnavailable}, false
 	}
 	now := p.now()
 	r, found := decidingRule(f.Rules, s, action, resource, now, p.decisionKeys(revision, s.Program))
+	viaBinding := false
+	if bound, ok := publisherBound(f, s); !found && ok {
+		// A path a publisher subject took over reads that subject's rule
+		// (RIGHTS-A8).
+		r, found = decidingRule(f.Rules, bound, action, resource, now, p.decisionKeys(revision, bound.Program))
+		viaBinding = found
+	}
 	if !found {
-		return wire.RuleRead{Outcome: wire.RuleReadOutcomeUnknown, Revision: revision}
+		return wire.RuleRead{Outcome: wire.RuleReadOutcomeUnknown, Revision: revision}, false
 	}
 	record := wire.RuleRecord{Rule: publicRule(r), SetBy: r.SetBy, SetAt: r.SetAt, Why: r.Why, Expires: r.Expires}
+	if viaBinding {
+		// A rule read through a path's binding answers for the subject asked
+		// about, as every reader compares it.
+		record.Rule.Subject = s
+	}
 	outcome := wire.RuleReadOutcomeFound
 	if expired(r, now) {
 		outcome = wire.RuleReadOutcomeExpired
 	}
-	return wire.RuleRead{Outcome: outcome, Revision: revision, Record: &record}
+	_, host := hostResourceName(r.Resource)
+	legacyHost := host && r.Permit && p.hostAdoptionPending(f)
+	return wire.RuleRead{Outcome: outcome, Revision: revision, Record: &record}, outcome == wire.RuleReadOutcomeFound && r.HostBinding == "" && !legacyHost
 }
 
 // ExplainForContext evaluates subject on one exact target as a decision does
@@ -314,6 +408,14 @@ func (p *DecisionPolicy) ReadRule(subject wire.Subject, action, resource string)
 // a program-identity match, a typed Block and the defaults read as they
 // decide. It asks nobody and records nothing.
 func (p *DecisionPolicy) ExplainForContext(ctx context.Context, subject wire.Subject, action, resource string) wire.DecisionExplanation {
+	finish := p.lifetime.beginRead()
+	if finish == nil {
+		return wire.DecisionExplanation{Outcome: wire.DecisionOutcomeUnavailable}
+	}
+	defer finish()
+	if p.deferredNativeDecision(ctx, subject) != nil {
+		return wire.DecisionExplanation{Outcome: wire.DecisionOutcomeUnavailable}
+	}
 	s, err := NormalizeDecisionSubject(subject)
 	if err != nil || !ValidDecisionQuery(action, resource) {
 		return wire.DecisionExplanation{Outcome: wire.DecisionOutcomeInvalid}
@@ -322,7 +424,8 @@ func (p *DecisionPolicy) ExplainForContext(ctx context.Context, subject wire.Sub
 	if p.preparationStopsRead(ctx, preparationErr) {
 		return wire.DecisionExplanation{Outcome: wire.DecisionOutcomeUnavailable}
 	}
-	f, revision, err := p.readDecisionContext(ctx)
+	ctx = p.withRuleSubject(ctx, s, action, resource)
+	f, revision, err := p.readDecisionAdmitted(ctx)
 	if err != nil {
 		return wire.DecisionExplanation{Outcome: wire.DecisionOutcomeUnavailable}
 	}
@@ -333,6 +436,11 @@ func (p *DecisionPolicy) ExplainForContext(ctx context.Context, subject wire.Sub
 // by as registrant. Retirement removes every rule naming the action. Seeded
 // actions cannot be retired.
 func (p *DecisionPolicy) EditAction(expected, action string, register bool, by wire.Subject, authorize func() error) (wire.ActionEdit, error) {
+	work := p.lifetime.beginWork()
+	if work == nil {
+		return wire.ActionEdit{Outcome: wire.ActionEditOutcomeUnavailable}, errDecisionPolicyClosing
+	}
+	defer work.finish()
 	by, err := normalizeActor(by)
 	valid := boundedDecisionString(action, 128)
 	if register {
@@ -360,7 +468,7 @@ func (p *DecisionPolicy) EditAction(expected, action string, register bool, by w
 		}
 	}
 	at := stamp(p.now())
-	err = p.change(func(data []byte) ([]byte, error) {
+	err = p.changeAdmitted(context.Background(), func(data []byte) ([]byte, error) {
 		result = wire.ActionEdit{}
 		if err := authorize(); err != nil {
 			return nil, err
@@ -370,7 +478,7 @@ func (p *DecisionPolicy) EditAction(expected, action string, register bool, by w
 			return nil, err
 		}
 		catalogue := p.catalogue(f)
-		if !register && slices.Contains(p.seed, action) {
+		if !register && (slices.Contains(p.seed, action) || slices.Contains(p.installationActions, action)) {
 			result = wire.ActionEdit{Outcome: wire.ActionEditOutcomeInvalid}
 			return nil, noWrite
 		}
@@ -385,7 +493,11 @@ func (p *DecisionPolicy) EditAction(expected, action string, register bool, by w
 				capture(f)
 				return nil, noWrite
 			}
-			if len(catalogue) >= MaxDecisionActions {
+			if slices.Contains(p.installationActions, action) {
+				result = wire.ActionEdit{Outcome: wire.ActionEditOutcomeInvalid}
+				return nil, noWrite
+			}
+			if p.actionCatalogueFull(catalogue) {
 				result = wire.ActionEdit{Outcome: wire.ActionEditOutcomeExhausted}
 				return nil, noWrite
 			}

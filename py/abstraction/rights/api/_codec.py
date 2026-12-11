@@ -247,6 +247,7 @@ class ServiceErrorCode(_StrEnum):
     UNKNOWN_SERVICE = "unknown_service"
     UNKNOWN_METHOD = "unknown_method"
     WRONG_MODE = "wrong_mode"
+    INTERNAL = "internal"
 
 
 OPERATIONS = ["register", "ask", "hold", "check", "apps", "grant", "revoke", "forget", "holds"]
@@ -256,6 +257,9 @@ KNOWN_RIGHTS = ["awake"]
 
 
 REFUSAL_CODES = ["internal", "invalid_request", "caller_refused", "unknown_operation", "not_administrator", "pending", "denied", "denied_permanently", "unsupported_hold", "platform_refused", "unknown_app", "unknown_right", "not_granted", "bad_secret", "bad_token"]
+
+
+LEGACY_EXACT_RESOURCE_PROFILE = "abstraction.rights/legacy-exact-string@1"
 
 
 RESOURCE_ACTIONS = ["abstraction.storage/content.read", "abstraction.storage/content.write", "abstraction.job/acceptance.submit", "abstraction.job/acceptance.cancel", "abstraction.config/user.replace", "abstraction.logging/history.read", "abstraction.model/lookup", "abstraction.router/inventory.read", "abstraction.router/route", "abstraction.storage/content.observe", "abstraction.storage/content.remove"]
@@ -331,8 +335,11 @@ class ResponseMetadata:
 class Subject:
     """[Subject](https://openabstractions.github.io/reference.html#concept-rights.subject):
     Receiving policy account and program target. Native programs use the shared
-    absolute-path/MSIX grammar; the distinct remote kind is remote:<64 lowercase
-    hex leaf-SPKI-SHA256> from the shared live-pin mapping. Remote targets match
+    absolute-path/MSIX grammar; a signed application's rules name
+    publisher:<publisher>/<product> (RIGHTS-A8), which a decision uses for a
+    caller whose bound code proves that publisher and which never acts as native
+    authority; the distinct remote kind is remote:<64 lowercase hex
+    leaf-SPKI-SHA256> from the shared live-pin mapping. Remote targets match
     exact account/token/action/resource only, with no defaults, wildcard
     selectors or native operator authority. This serialized subject is an
     assertion by an explicitly authorized native enforcement point, contains no
@@ -651,6 +658,26 @@ class DefaultPage:
     outcome: PolicyPageOutcome | None = None
     revision: str = ""
     defaults: list[AccountDefault] = dataclasses.field(default_factory=list)
+
+
+@dataclasses.dataclass(kw_only=True)
+class CompiledDefault:
+    """One default compiled into the answering rights engine. The name identifies
+    the policy, the action and resource name its target form, and every decision
+    supplies its own proof. A compiled default has no switch."""
+
+    name: str = ""
+    action: str = ""
+    resource: str = ""
+
+
+@dataclasses.dataclass(kw_only=True)
+class CompiledDefaultPage:
+    """The answering engine's compiled defaults, sorted by name. A page may be
+    empty. Refusals carry no defaults."""
+
+    outcome: PolicyPageOutcome | None = None
+    defaults: list[CompiledDefault] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -1066,6 +1093,11 @@ class _AuthorizationOperatorExplainForArguments:
 
 
 @dataclasses.dataclass(kw_only=True)
+class _AuthorizationOperatorListCompiledDefaultsArguments:
+    pass
+
+
+@dataclasses.dataclass(kw_only=True)
 class _AuthorizationOperatorListDefaultsArguments:
     pass
 
@@ -1185,6 +1217,7 @@ class _ServiceFrame:
     service: str = ""
     method: str = ""
     arguments: bytes | str = ""
+    timeout_ms: int | None = None
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -1290,6 +1323,11 @@ class _AuthorizationOperatorRetireActionResult:
 @dataclasses.dataclass(kw_only=True)
 class _AuthorizationOperatorExplainForResult:
     value: DecisionExplanation = dataclasses.field(default_factory=DecisionExplanation)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _AuthorizationOperatorListCompiledDefaultsResult:
+    value: CompiledDefaultPage = dataclasses.field(default_factory=CompiledDefaultPage)
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -2258,6 +2296,64 @@ def _write_default_page(out, v, depth):
     _esc(out, "defaults")
     out += b": "
     _write_list(out, v.defaults, depth + 1, _write_account_default)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_compiled_default(out, v, depth):
+    if isinstance(v.name, str):
+        _size = len(v.name.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 64: raise Refusal("bad_value", 0)
+    if isinstance(v.name, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.name): raise Refusal("bad_value", 0)
+    if isinstance(v.action, str):
+        _size = len(v.action.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 128: raise Refusal("bad_value", 0)
+    if isinstance(v.action, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.action): raise Refusal("bad_value", 0)
+    if isinstance(v.resource, str):
+        _size = len(v.resource.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 1024: raise Refusal("bad_value", 0)
+    if isinstance(v.resource, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.resource): raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "name")
+    out += b": "
+    _esc(out, v.name)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "action")
+    out += b": "
+    _esc(out, v.action)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "resource")
+    out += b": "
+    _esc(out, v.resource)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_compiled_default_page(out, v, depth):
+    if isinstance(v.defaults, list):
+        _size = len(v.defaults)
+        if _size > 32: raise Refusal("bad_value", 0)
+    _closed_enum(PolicyPageOutcome, v.outcome)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "outcome")
+    out += b": "
+    _esc(out, v.outcome)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "defaults")
+    out += b": "
+    _write_list(out, v.defaults, depth + 1, _write_compiled_default)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -3535,6 +3631,11 @@ def _write_oa_authorization_operator_explain_for_arguments(out, v, depth):
     out += b"}"
 
 
+def _write_oa_authorization_operator_list_compiled_defaults_arguments(out, v, depth):
+    out += b"{"
+    out += b"}"
+
+
 def _write_oa_authorization_operator_list_defaults_arguments(out, v, depth):
     out += b"{"
     out += b"}"
@@ -3890,6 +3991,8 @@ def _write_oa_selector_authorization_operator_undo_permission_effect_arguments(o
 
 
 def _write_oa_service_frame(out, v, depth):
+    if v.timeout_ms is not None and type(v.timeout_ms) is not int: raise Refusal("wrong_type", 0)
+    if v.timeout_ms is not None and not (-9223372036854775808 <= v.timeout_ms <= 9223372036854775807): raise Refusal("number_spelling", 0)
     out += b"{"
     out += b"\n"
     _pad(out, depth + 1)
@@ -3914,6 +4017,13 @@ def _write_oa_service_frame(out, v, depth):
     _esc(out, "arguments")
     out += b": "
     out += v.arguments.encode("utf-8") if isinstance(v.arguments, str) else v.arguments
+    if v.timeout_ms is not None:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "timeout_ms")
+        out += b": "
+        _num(out, v.timeout_ms)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -4184,6 +4294,18 @@ def _write_oa_authorization_operator_explain_for_result(out, v, depth):
     _esc(out, "value")
     out += b": "
     _write_decision_explanation(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_authorization_operator_list_compiled_defaults_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_compiled_default_page(out, v.value, depth + 1)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -6133,6 +6255,122 @@ def _read_default_page(r):
     r.depth -= 1
     if seen & 7 != 7:
         raise r.refuse("missing_field")
+    try:
+        v.outcome = PolicyPageOutcome(v.outcome)
+    except ValueError:
+        raise r.refuse("bad_enum") from None
+    return v
+
+
+def _read_compiled_default(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = CompiledDefault()
+    seen = 0
+    r.ws()
+    unknown_keys = set()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "name":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.name = r.string()
+            elif key == "action":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.action = r.string()
+            elif key == "resource":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.resource = r.string()
+            else:
+                if key in unknown_keys:
+                    raise r.refuse("duplicate_key")
+                unknown_keys.add(key)
+                r.skip_value()
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 7 != 7:
+        raise r.refuse("missing_field")
+    _size = len(v.name.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 64: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.name): raise r.refuse("bad_value")
+    _size = len(v.action.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 128: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.action): raise r.refuse("bad_value")
+    _size = len(v.resource.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 1024: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.resource): raise r.refuse("bad_value")
+    return v
+
+
+def _read_compiled_default_page(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = CompiledDefaultPage()
+    seen = 0
+    r.ws()
+    unknown_keys = set()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "outcome":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.outcome = r.string()
+            elif key == "defaults":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.defaults = _read_list(r, _read_compiled_default)
+            else:
+                if key in unknown_keys:
+                    raise r.refuse("duplicate_key")
+                unknown_keys.add(key)
+                r.skip_value()
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 3 != 3:
+        raise r.refuse("missing_field")
+    _size = len(v.defaults)
+    if _size > 32: raise r.refuse("bad_value")
     try:
         v.outcome = PolicyPageOutcome(v.outcome)
     except ValueError:
@@ -8442,6 +8680,40 @@ def _read_oa_authorization_operator_explain_for_arguments(r):
     return v
 
 
+def _read_oa_authorization_operator_list_compiled_defaults_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _AuthorizationOperatorListCompiledDefaultsArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if False:
+                pass
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    return v
+
+
 def _read_oa_authorization_operator_list_defaults_arguments(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -9298,6 +9570,11 @@ def _read_oa_service_frame(r):
                     raise r.refuse("duplicate_field")
                 seen |= 8
                 v.arguments = r.raw_value()
+            elif key == "timeout_ms":
+                if seen & 16:
+                    raise r.refuse("duplicate_field")
+                seen |= 16
+                v.timeout_ms = r.integer(-9223372036854775808, 9223372036854775807)
             else:
                 raise r.refuse("unknown_field")
             r.ws()
@@ -10118,6 +10395,45 @@ def _read_oa_authorization_operator_explain_for_result(r):
     return v
 
 
+def _read_oa_authorization_operator_list_compiled_defaults_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _AuthorizationOperatorListCompiledDefaultsResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_compiled_default_page(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
 def _read_oa_authorization_operator_list_defaults_result(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -10854,6 +11170,8 @@ _JSON_RECORDS = {
     DescriptionPage: (_write_description_page, _read_description_page),
     AccountDefault: (_write_account_default, _read_account_default),
     DefaultPage: (_write_default_page, _read_default_page),
+    CompiledDefault: (_write_compiled_default, _read_compiled_default),
+    CompiledDefaultPage: (_write_compiled_default_page, _read_compiled_default_page),
     DefaultEdit: (_write_default_edit, _read_default_edit),
     DecisionExplanation: (_write_decision_explanation, _read_decision_explanation),
     PolicyChange: (_write_policy_change, _read_policy_change),
@@ -10963,11 +11281,30 @@ def _service_encode(encoder, value, depth):
     return bytes(out)
 
 
-def _service_request(service, method, arguments):
-    v = _ServiceFrame(version=1, service=service, method=method, arguments=arguments)
+def _service_payload(frame):
+    value = _service_decode(_read_oa_service_frame, frame)
+    if value.version != 1:
+        raise DispatchError("unknown_version")
+    return value
+
+
+def _service_request(service, method, arguments, timeout_ms=None):
+    v = _ServiceFrame(version=1, service=service, method=method, arguments=arguments, timeout_ms=timeout_ms)
     frame = _service_encode(_write_oa_service_frame, v, 0)
     _service_decode(_read_oa_service_frame, frame)
     return frame
+
+
+def _service_exchange(transport, service, method, arguments):
+    frame = _service_request(service, method, arguments)
+    exchange = getattr(transport, "_exchange_frame_timed", None)
+    if exchange is None:
+        return transport.exchange_frame(frame)
+    timed = _service_request(service, method, arguments, timeout_ms=0)
+    # The encoder writes timeout_ms last. Split its known final zero only.
+    if not timed.endswith(b'"timeout_ms": 0\n}'):
+        raise Refusal("missing_field", 0)
+    return exchange(frame, timed[:-3], timed[-2:])
 
 
 def _service_check(kind, value, depth=0):
@@ -11046,6 +11383,180 @@ def _service_response(frame, service, method):
         raise ServiceError(error.code, error.message)
     return reply.payload
 
+
+import contextvars as _contextvars
+
+
+class CallContext:
+    """The context a handler call runs under (abstraction-ipc IPC-A1, IPC-D5).
+
+    deadline is a time.monotonic() value, the caller's remaining time the frame
+    carried as timeout_ms, or None when it carried none. closed is a
+    threading.Event the receiver sets when the caller's connection closes."""
+
+    def __init__(self, deadline=None, closed=None):
+        import threading
+        self.deadline = deadline
+        self.closed = closed if closed is not None else threading.Event()
+
+    def remaining(self):
+        """Seconds until the deadline, never below zero, or None without one."""
+        if self.deadline is None:
+            return None
+        import time
+        return max(0.0, self.deadline - time.monotonic())
+
+    def done(self):
+        """Whether the caller's deadline passed or its connection closed."""
+        left = self.remaining()
+        return self.closed.is_set() or (left is not None and left <= 0)
+
+    def wait(self, timeout=None):
+        """Blocks until done() or timeout seconds pass, and answers done()."""
+        import threading
+        left = self.remaining()
+        if left is not None and (timeout is None or left < timeout):
+            timeout = left
+        if timeout is not None:
+            timeout = min(timeout, threading.TIMEOUT_MAX)
+        self.closed.wait(timeout)
+        return self.done()
+
+
+_CALL = _contextvars.ContextVar("call")
+
+
+def call_context():
+    """The CallContext of the handler call running now; outside one, a context
+    with no deadline that never closes."""
+    return _CALL.get(None) or CallContext()
+
+
+def _call_context(request, closed):
+    # A timeout_ms above 100 years reads as absent (abstraction-ipc IPC-A1).
+    deadline = None
+    if request.timeout_ms is not None and request.timeout_ms <= 100 * 365 * 24 * 3600 * 1000:
+        import time
+        deadline = time.monotonic() + max(0, request.timeout_ms) / 1000.0
+    return CallContext(deadline, closed)
+
+
+def _service_reply(request, payload, error=None):
+    # The reply to request: payload on success, else error's code. Even an
+    # error's diagnostic is validated before it reaches the wire.
+    reply = _ServiceReply(version=1, service=request.service, method=request.method,
+                          ok=error is None, payload=payload)
+    if error is not None:
+        if isinstance(error, ServiceError):
+            if error.code:
+                failure = _ServiceError(code=error.code, message=error.message or "")
+            else:
+                failure = _ServiceError(code="internal", message="handler failed")
+        elif isinstance(error, Refusal):
+            failure = _ServiceError(code=error.word)
+        else:
+            failure = _ServiceError(code=error.code)
+        reply.payload = _service_encode(_write_oa_service_error, failure, 1)
+    frame = _service_encode(_write_oa_service_reply, reply, 0)
+    _service_decode(_read_oa_service_reply, frame)
+    return frame
+
+
+def _service_result(cls, writer, reader, kind, result):
+    # A handler's result as the reply payload; a result the contract refuses
+    # reads invalid_result.
+    try:
+        if kind is None:
+            value = cls()
+        else:
+            _service_check(kind, result)
+            value = cls(value=result)
+        payload = _service_encode(writer, value, 1)
+        _service_decode(reader, payload, 1)
+    except Exception:
+        raise ServiceError("invalid_result", "") from None
+    return payload
+
+
+def _handler_failed(service, method):
+    # The reply stays internal; the exception goes to standard error,
+    # which the runtime keeps as the process log.
+    import sys
+    import traceback
+    try:
+        sys.stderr.write("%s %s: handler failed\n%s" % (service, method, traceback.format_exc()))
+    except Exception:
+        pass
+
+
+def _describe_endpoint(request, program, version, services):
+    if request.method != "Describe":
+        return _service_reply(request, "", DispatchError("unknown_method"))
+    arguments = request.arguments.encode("utf-8") if isinstance(request.arguments, str) else bytes(request.arguments)
+    inner = arguments.strip(bytes(_WS))
+    if inner[:1] != b"{" or inner[-1:] != b"}" or inner[1:-1].strip(bytes(_WS)):
+        return _service_reply(request, "", Refusal("unknown_field", 0))
+    out = bytearray(b'{"value":{"outcome":"described","program":')
+    _esc(out, program)
+    out += b',"version":'
+    _esc(out, version)
+    out += b',"services":['
+    for i, service in enumerate(services):
+        contract, ready, why = service.describe_service()
+        guarantees, capabilities = service.describe_service_metadata()
+        if i:
+            out += b","
+        out += b'{"contract":'
+        _esc(out, contract)
+        out += b',"readiness":"ready","why":' if ready else b',"readiness":"not_ready","why":'
+        _esc(out, "" if ready else why)
+        out += b',"guarantees":['
+        for j, guarantee in enumerate(guarantees or []):
+            if j:
+                out += b","
+            _esc(out, guarantee)
+        out += b'],"capabilities":{'
+        for j, key in enumerate(sorted(capabilities or {}, key=lambda k: k.encode("utf-8"))):
+            if j:
+                out += b","
+            _esc(out, key)
+            out += b":"
+            _esc(out, capabilities[key])
+        out += b"}}"
+    out += b"]}}"
+    return _service_reply(request, bytes(out))
+
+
+def serve_endpoint(frame, program, version, *services, closed=None):
+    """Answer one request-response frame for an endpoint hosting services,
+    each a generated dispatcher of any package. An abstraction.facade/endpoint@1
+    Describe frame lists them in the order given, with program and version as
+    the provider's own display name and version, never authority. Any other
+    frame goes to the dispatcher of the service it names; a frame naming none
+    reads unknown_service, and a service that takes only one-way frames reads
+    wrong_mode. A malformed envelope raises Refusal or DispatchError. closed,
+    a threading.Event the receiver sets when the caller's connection closes,
+    reaches each dispatcher that takes it (CallContext)."""
+    request = _service_payload(frame)
+    if request.service == "abstraction.facade/endpoint@1":
+        return _describe_endpoint(request, program, version, services)
+    for service in services:
+        if service.service_contract() != request.service:
+            continue
+        exchange = getattr(service, "exchange_frame", None)
+        if exchange is None:
+            return _service_reply(request, "", DispatchError("wrong_mode"))
+        if closed is not None:
+            import inspect
+            try:
+                takes = "closed" in inspect.signature(exchange).parameters
+            except (TypeError, ValueError):
+                takes = False
+            if takes:
+                return exchange(frame, closed=closed)
+        return exchange(frame)
+    return _service_reply(request, "", DispatchError("unknown_service"))
+
 _SERVICE_RECORDS = {
     "Request": (Request, [("op", "string", "never"), ("name", "string", "absent"), ("rights", "list<string>", "zero"), ("secret", "string", "absent"), ("token", "string", "absent"), ("right", "string", "absent"), ("why", "string", "absent"), ("app", "string", "absent"), ("admin", "string", "absent"), ]),
     "AppMetadata": (AppMetadata, [("id", "string", "never"), ("name", "string", "never"), ("rights", "list<string>", "never"), ("registered", "string", "never"), ]),
@@ -11070,6 +11581,8 @@ _SERVICE_RECORDS = {
     "DescriptionPage": (DescriptionPage, [("outcome", "enum", "never"), ("revision", "string", "never"), ("actions", "list<DescribedAction>", "never"), ("next", "string", "never"), ("complete", "bool", "never"), ]),
     "AccountDefault": (AccountDefault, [("name", "string", "never"), ("action", "string", "never"), ("resource", "string", "never"), ("every_resource", "bool", "never"), ("on", "bool", "never"), ("set_by", "Subject", "absent"), ("set_at", "string", "absent"), ]),
     "DefaultPage": (DefaultPage, [("outcome", "enum", "never"), ("revision", "string", "never"), ("defaults", "list<AccountDefault>", "never"), ]),
+    "CompiledDefault": (CompiledDefault, [("name", "string", "never"), ("action", "string", "never"), ("resource", "string", "never"), ]),
+    "CompiledDefaultPage": (CompiledDefaultPage, [("outcome", "enum", "never"), ("defaults", "list<CompiledDefault>", "never"), ]),
     "DefaultEdit": (DefaultEdit, [("outcome", "enum", "never"), ("revision", "string", "never"), ("current", "AccountDefault", "absent"), ]),
     "DecisionExplanation": (DecisionExplanation, [("outcome", "enum", "never"), ("policy_revision", "string", "absent"), ("source", "enum", "absent"), ("default_name", "string", "absent"), ]),
     "PolicyChange": (PolicyChange, [("kind", "enum", "never"), ("expected_revision", "string", "never"), ("rule", "PolicyRule", "absent"), ("ttl_ms", "i64", "zero"), ("why", "string", "zero"), ("name", "string", "zero"), ("on", "bool", "zero"), ("action", "string", "zero"), ("program", "string", "zero"), ("rules", "list<PolicyRule>", "zero"), ("address", "string", "zero"), ]),
@@ -11112,6 +11625,7 @@ _SERVICE_RECORDS = {
     "OAAuthorizationOperatorRegisterActionArguments": (_AuthorizationOperatorRegisterActionArguments, [("expected_revision", "string", "never"), ("action", "string", "never"), ]),
     "OAAuthorizationOperatorRetireActionArguments": (_AuthorizationOperatorRetireActionArguments, [("expected_revision", "string", "never"), ("action", "string", "never"), ]),
     "OAAuthorizationOperatorExplainForArguments": (_AuthorizationOperatorExplainForArguments, [("subject", "Subject", "never"), ("action", "string", "never"), ("resource", "string", "never"), ]),
+    "OAAuthorizationOperatorListCompiledDefaultsArguments": (_AuthorizationOperatorListCompiledDefaultsArguments, []),
     "OAAuthorizationOperatorListDefaultsArguments": (_AuthorizationOperatorListDefaultsArguments, []),
     "OAAuthorizationOperatorRequestChangeArguments": (_AuthorizationOperatorRequestChangeArguments, [("change", "PolicyChange", "never"), ("wait_ms", "i64", "never"), ]),
     "OAAuthorizationOperatorObserveChangeRequestArguments": (_AuthorizationOperatorObserveChangeRequestArguments, [("id", "string", "never"), ("wait_ms", "i64", "never"), ]),
@@ -11130,7 +11644,7 @@ _SERVICE_RECORDS = {
     "OASelectorAuthorizationOperatorRemoveBundleArguments": (_SelectorAuthorizationOperatorRemoveBundleArguments, [("expected_revision", "string", "never"), ("subject", "Subject", "never"), ("origin_id", "string", "never"), ]),
     "OASelectorAuthorizationOperatorApplyPermissionAllowArguments": (_SelectorAuthorizationOperatorApplyPermissionAllowArguments, [("expected_revision", "string", "never"), ("question_id", "string", "never"), ]),
     "OASelectorAuthorizationOperatorUndoPermissionEffectArguments": (_SelectorAuthorizationOperatorUndoPermissionEffectArguments, [("expected_revision", "string", "never"), ("question_id", "string", "never"), ]),
-    "OAServiceFrame": (_ServiceFrame, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("arguments", "json", "never"), ]),
+    "OAServiceFrame": (_ServiceFrame, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("arguments", "json", "never"), ("timeout_ms", "i64", "absent"), ]),
     "OAServiceReply": (_ServiceReply, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("ok", "bool", "never"), ("payload", "json", "never"), ]),
     "OAServiceError": (_ServiceError, [("code", "string", "never"), ("message", "string", "never"), ]),
     "OAAuthorizationDecideForAtLeastRevisionResult": (_AuthorizationDecideForAtLeastRevisionResult, [("value", "RevisionDecision", "never"), ]),
@@ -11151,6 +11665,7 @@ _SERVICE_RECORDS = {
     "OAAuthorizationOperatorRegisterActionResult": (_AuthorizationOperatorRegisterActionResult, [("value", "ActionEdit", "never"), ]),
     "OAAuthorizationOperatorRetireActionResult": (_AuthorizationOperatorRetireActionResult, [("value", "ActionEdit", "never"), ]),
     "OAAuthorizationOperatorExplainForResult": (_AuthorizationOperatorExplainForResult, [("value", "DecisionExplanation", "never"), ]),
+    "OAAuthorizationOperatorListCompiledDefaultsResult": (_AuthorizationOperatorListCompiledDefaultsResult, [("value", "CompiledDefaultPage", "never"), ]),
     "OAAuthorizationOperatorListDefaultsResult": (_AuthorizationOperatorListDefaultsResult, [("value", "DefaultPage", "never"), ]),
     "OAAuthorizationOperatorRequestChangeResult": (_AuthorizationOperatorRequestChangeResult, [("value", "ChangeRequestState", "never"), ]),
     "OAAuthorizationOperatorObserveChangeRequestResult": (_AuthorizationOperatorObserveChangeRequestResult, [("value", "ChangeRequestState", "never"), ]),
@@ -11231,8 +11746,7 @@ class AuthorizationClient(Authorization):
         _args.at_least_revision = at_least_revision
         _arguments = _service_encode(_write_oa_authorization_decide_for_at_least_revision_arguments, _args, 1)
         _service_decode(_read_oa_authorization_decide_for_at_least_revision_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/authorization@1", "DecideForAtLeastRevision", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/authorization@1", "DecideForAtLeastRevision")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/authorization@1", "DecideForAtLeastRevision", _arguments), "abstraction.rights/authorization@1", "DecideForAtLeastRevision")
         _result = _service_decode(_read_oa_authorization_decide_for_at_least_revision_result, _payload, 1)
         return _result.value
 
@@ -11244,8 +11758,7 @@ class AuthorizationClient(Authorization):
         _args.limit = limit
         _arguments = _service_encode(_write_oa_authorization_list_action_descriptions_arguments, _args, 1)
         _service_decode(_read_oa_authorization_list_action_descriptions_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/authorization@1", "ListActionDescriptions", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/authorization@1", "ListActionDescriptions")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/authorization@1", "ListActionDescriptions", _arguments), "abstraction.rights/authorization@1", "ListActionDescriptions")
         _result = _service_decode(_read_oa_authorization_list_action_descriptions_result, _payload, 1)
         return _result.value
 
@@ -11257,8 +11770,7 @@ class AuthorizationClient(Authorization):
         _args.resource = resource
         _arguments = _service_encode(_write_oa_authorization_decide_arguments, _args, 1)
         _service_decode(_read_oa_authorization_decide_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/authorization@1", "Decide", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/authorization@1", "Decide")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/authorization@1", "Decide", _arguments), "abstraction.rights/authorization@1", "Decide")
         _result = _service_decode(_read_oa_authorization_decide_result, _payload, 1)
         return _result.value
 
@@ -11272,10 +11784,129 @@ class AuthorizationClient(Authorization):
         _args.resource = resource
         _arguments = _service_encode(_write_oa_authorization_decide_for_arguments, _args, 1)
         _service_decode(_read_oa_authorization_decide_for_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/authorization@1", "DecideFor", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/authorization@1", "DecideFor")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/authorization@1", "DecideFor", _arguments), "abstraction.rights/authorization@1", "DecideFor")
         _result = _service_decode(_read_oa_authorization_decide_for_result, _payload, 1)
         return _result.value
+
+
+class AuthorizationDispatcher:
+    """Answers abstraction.rights/authorization@1 frames with handler, an object with Authorization's methods.
+
+    Every argument is decoded and validated before the handler is called.
+    A handler's ServiceError becomes the reply's code and message; any other
+    exception reads internal and is written to standard error, and a
+    result the contract refuses reads invalid_result. A handler method
+    ready() returning (bool, str), and describe_metadata() returning
+    (guarantees, capabilities), feed endpoint@1 Describe.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def service_contract(self):
+        """The wire name serve_endpoint routes this dispatcher's frames by."""
+        return "abstraction.rights/authorization@1"
+
+    def describe_service(self):
+        """(contract, ready, why) as abstraction.facade/endpoint@1 Describe lists it."""
+        ready = getattr(self.handler, "ready", None)
+        if ready is None:
+            return "abstraction.rights/authorization@1", True, ""
+        ok, why = ready()
+        return "abstraction.rights/authorization@1", bool(ok), "" if ok else why
+
+    def describe_service_metadata(self):
+        """The handler's optional (guarantees, capabilities) display facts."""
+        metadata = getattr(self.handler, "describe_metadata", None)
+        return metadata() if metadata is not None else ([], {})
+
+    def write_frame(self, frame):
+        request = _service_payload(frame)
+        if request.service != "abstraction.rights/authorization@1":
+            raise DispatchError("unknown_service")
+        if request.method == "DecideForAtLeastRevision":
+            raise DispatchError("wrong_mode")
+        if request.method == "ListActionDescriptions":
+            raise DispatchError("wrong_mode")
+        if request.method == "Decide":
+            raise DispatchError("wrong_mode")
+        if request.method == "DecideFor":
+            raise DispatchError("wrong_mode")
+        raise DispatchError("unknown_method")
+
+    def exchange_frame(self, frame, closed=None):
+        """Answers frame. closed, a threading.Event the receiver sets when the
+        caller's connection closes, and the frame's timeout_ms make the
+        CallContext the handler reads through call_context()."""
+        request = _service_payload(frame)
+        if request.service == "abstraction.facade/endpoint@1":
+            return _describe_endpoint(request, "", "", (self,))
+        if request.service != "abstraction.rights/authorization@1":
+            return _service_reply(request, "", DispatchError("unknown_service"))
+        token = _CALL.set(_call_context(request, closed))
+        try:
+            if request.method == "DecideForAtLeastRevision":
+                args = _service_decode(_read_oa_authorization_decide_for_at_least_revision_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_decide_for_at_least_revision(args))
+            if request.method == "ListActionDescriptions":
+                args = _service_decode(_read_oa_authorization_list_action_descriptions_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_list_action_descriptions(args))
+            if request.method == "Decide":
+                args = _service_decode(_read_oa_authorization_decide_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_decide(args))
+            if request.method == "DecideFor":
+                args = _service_decode(_read_oa_authorization_decide_for_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_decide_for(args))
+            raise DispatchError("unknown_method")
+        except (ServiceError, DispatchError, Refusal) as error:
+            failure = error
+        finally:
+            _CALL.reset(token)
+        return _service_reply(request, "", failure)
+
+    def _invoke_decide_for_at_least_revision(self, args):
+        try:
+            result = self.handler.decide_for_at_least_revision(args.subject, args.action, args.resource, args.at_least_revision)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/authorization@1", "DecideForAtLeastRevision")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationDecideForAtLeastRevisionResult, _write_oa_authorization_decide_for_at_least_revision_result, _read_oa_authorization_decide_for_at_least_revision_result, "RevisionDecision", result)
+        return payload
+
+    def _invoke_list_action_descriptions(self, args):
+        try:
+            result = self.handler.list_action_descriptions(args.cursor, args.limit)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/authorization@1", "ListActionDescriptions")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationListActionDescriptionsResult, _write_oa_authorization_list_action_descriptions_result, _read_oa_authorization_list_action_descriptions_result, "DescriptionPage", result)
+        return payload
+
+    def _invoke_decide(self, args):
+        try:
+            result = self.handler.decide(args.action, args.resource)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/authorization@1", "Decide")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationDecideResult, _write_oa_authorization_decide_result, _read_oa_authorization_decide_result, "Decision", result)
+        return payload
+
+    def _invoke_decide_for(self, args):
+        try:
+            result = self.handler.decide_for(args.subject, args.action, args.resource)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/authorization@1", "DecideFor")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationDecideForResult, _write_oa_authorization_decide_for_result, _read_oa_authorization_decide_for_result, "Decision", result)
+        return payload
 
 
 class AuthorizationOperator:
@@ -11417,6 +12048,13 @@ class AuthorizationOperator:
         returns unknown_method."""
         raise NotImplementedError
 
+    def list_compiled_defaults(self) -> CompiledDefaultPage:
+        """Read the answering engine's compiled defaults with ListDefaults
+        authorization rechecked before returning (RIGHTS-O13). This read
+        supplies policy metadata only. An earlier operator@1 service returns
+        unknown_method."""
+        raise NotImplementedError
+
     def list_defaults(self) -> DefaultPage:
         """Read every configured account-wide default and its switch under operator
         authorization, rechecked before returning. An earlier operator@1 service
@@ -11472,8 +12110,7 @@ class AuthorizationOperatorClient(AuthorizationOperator):
         _args.wait_ms = wait_ms
         _arguments = _service_encode(_write_oa_authorization_operator_observe_policy_arguments, _args, 1)
         _service_decode(_read_oa_authorization_operator_observe_policy_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@1", "ObservePolicy", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@1", "ObservePolicy")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@1", "ObservePolicy", _arguments), "abstraction.rights/operator@1", "ObservePolicy")
         _result = _service_decode(_read_oa_authorization_operator_observe_policy_result, _payload, 1)
         return _result.value
 
@@ -11498,8 +12135,7 @@ class AuthorizationOperatorClient(AuthorizationOperator):
         _args.description = description
         _arguments = _service_encode(_write_oa_authorization_operator_register_described_action_arguments, _args, 1)
         _service_decode(_read_oa_authorization_operator_register_described_action_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@1", "RegisterDescribedAction", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@1", "RegisterDescribedAction")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@1", "RegisterDescribedAction", _arguments), "abstraction.rights/operator@1", "RegisterDescribedAction")
         _result = _service_decode(_read_oa_authorization_operator_register_described_action_result, _payload, 1)
         return _result.value
 
@@ -11511,8 +12147,7 @@ class AuthorizationOperatorClient(AuthorizationOperator):
         _args.question_id = question_id
         _arguments = _service_encode(_write_oa_authorization_operator_apply_first_use_allow_arguments, _args, 1)
         _service_decode(_read_oa_authorization_operator_apply_first_use_allow_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@1", "ApplyFirstUseAllow", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@1", "ApplyFirstUseAllow")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@1", "ApplyFirstUseAllow", _arguments), "abstraction.rights/operator@1", "ApplyFirstUseAllow")
         _result = _service_decode(_read_oa_authorization_operator_apply_first_use_allow_result, _payload, 1)
         return _result.value
 
@@ -11524,8 +12159,7 @@ class AuthorizationOperatorClient(AuthorizationOperator):
         _args.limit = limit
         _arguments = _service_encode(_write_oa_authorization_operator_list_policy_arguments, _args, 1)
         _service_decode(_read_oa_authorization_operator_list_policy_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@1", "ListPolicy", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@1", "ListPolicy")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@1", "ListPolicy", _arguments), "abstraction.rights/operator@1", "ListPolicy")
         _result = _service_decode(_read_oa_authorization_operator_list_policy_result, _payload, 1)
         return _result.value
 
@@ -11537,8 +12171,7 @@ class AuthorizationOperatorClient(AuthorizationOperator):
         _args.rule = rule
         _arguments = _service_encode(_write_oa_authorization_operator_set_rule_arguments, _args, 1)
         _service_decode(_read_oa_authorization_operator_set_rule_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@1", "SetRule", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@1", "SetRule")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@1", "SetRule", _arguments), "abstraction.rights/operator@1", "SetRule")
         _result = _service_decode(_read_oa_authorization_operator_set_rule_result, _payload, 1)
         return _result.value
 
@@ -11554,8 +12187,7 @@ class AuthorizationOperatorClient(AuthorizationOperator):
         _args.resource = resource
         _arguments = _service_encode(_write_oa_authorization_operator_revoke_rule_arguments, _args, 1)
         _service_decode(_read_oa_authorization_operator_revoke_rule_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@1", "RevokeRule", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@1", "RevokeRule")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@1", "RevokeRule", _arguments), "abstraction.rights/operator@1", "RevokeRule")
         _result = _service_decode(_read_oa_authorization_operator_revoke_rule_result, _payload, 1)
         return _result.value
 
@@ -11569,8 +12201,7 @@ class AuthorizationOperatorClient(AuthorizationOperator):
         _args.also_revoke_grants = also_revoke_grants
         _arguments = _service_encode(_write_oa_authorization_operator_stop_answerer_arguments, _args, 1)
         _service_decode(_read_oa_authorization_operator_stop_answerer_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@1", "StopAnswerer", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@1", "StopAnswerer")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@1", "StopAnswerer", _arguments), "abstraction.rights/operator@1", "StopAnswerer")
         _result = _service_decode(_read_oa_authorization_operator_stop_answerer_result, _payload, 1)
         return _result.value
 
@@ -11590,8 +12221,7 @@ class AuthorizationOperatorClient(AuthorizationOperator):
         _args.question_id = question_id
         _arguments = _service_encode(_write_oa_authorization_operator_revoke_answer_permits_arguments, _args, 1)
         _service_decode(_read_oa_authorization_operator_revoke_answer_permits_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@1", "RevokeAnswerPermits", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@1", "RevokeAnswerPermits")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@1", "RevokeAnswerPermits", _arguments), "abstraction.rights/operator@1", "RevokeAnswerPermits")
         _result = _service_decode(_read_oa_authorization_operator_revoke_answer_permits_result, _payload, 1)
         return _result.value
 
@@ -11607,8 +12237,7 @@ class AuthorizationOperatorClient(AuthorizationOperator):
         _args.why = why
         _arguments = _service_encode(_write_oa_authorization_operator_set_rule_for_arguments, _args, 1)
         _service_decode(_read_oa_authorization_operator_set_rule_for_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@1", "SetRuleFor", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@1", "SetRuleFor")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@1", "SetRuleFor", _arguments), "abstraction.rights/operator@1", "SetRuleFor")
         _result = _service_decode(_read_oa_authorization_operator_set_rule_for_result, _payload, 1)
         return _result.value
 
@@ -11624,8 +12253,7 @@ class AuthorizationOperatorClient(AuthorizationOperator):
         _args.why = why
         _arguments = _service_encode(_write_oa_authorization_operator_set_rules_for_arguments, _args, 1)
         _service_decode(_read_oa_authorization_operator_set_rules_for_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@1", "SetRulesFor", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@1", "SetRulesFor")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@1", "SetRulesFor", _arguments), "abstraction.rights/operator@1", "SetRulesFor")
         _result = _service_decode(_read_oa_authorization_operator_set_rules_for_result, _payload, 1)
         return _result.value
 
@@ -11639,8 +12267,7 @@ class AuthorizationOperatorClient(AuthorizationOperator):
         _args.resource = resource
         _arguments = _service_encode(_write_oa_authorization_operator_read_rule_arguments, _args, 1)
         _service_decode(_read_oa_authorization_operator_read_rule_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@1", "ReadRule", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@1", "ReadRule")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@1", "ReadRule", _arguments), "abstraction.rights/operator@1", "ReadRule")
         _result = _service_decode(_read_oa_authorization_operator_read_rule_result, _payload, 1)
         return _result.value
 
@@ -11652,8 +12279,7 @@ class AuthorizationOperatorClient(AuthorizationOperator):
         _args.action = action
         _arguments = _service_encode(_write_oa_authorization_operator_register_action_arguments, _args, 1)
         _service_decode(_read_oa_authorization_operator_register_action_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@1", "RegisterAction", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@1", "RegisterAction")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@1", "RegisterAction", _arguments), "abstraction.rights/operator@1", "RegisterAction")
         _result = _service_decode(_read_oa_authorization_operator_register_action_result, _payload, 1)
         return _result.value
 
@@ -11665,8 +12291,7 @@ class AuthorizationOperatorClient(AuthorizationOperator):
         _args.action = action
         _arguments = _service_encode(_write_oa_authorization_operator_retire_action_arguments, _args, 1)
         _service_decode(_read_oa_authorization_operator_retire_action_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@1", "RetireAction", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@1", "RetireAction")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@1", "RetireAction", _arguments), "abstraction.rights/operator@1", "RetireAction")
         _result = _service_decode(_read_oa_authorization_operator_retire_action_result, _payload, 1)
         return _result.value
 
@@ -11680,17 +12305,23 @@ class AuthorizationOperatorClient(AuthorizationOperator):
         _args.resource = resource
         _arguments = _service_encode(_write_oa_authorization_operator_explain_for_arguments, _args, 1)
         _service_decode(_read_oa_authorization_operator_explain_for_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@1", "ExplainFor", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@1", "ExplainFor")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@1", "ExplainFor", _arguments), "abstraction.rights/operator@1", "ExplainFor")
         _result = _service_decode(_read_oa_authorization_operator_explain_for_result, _payload, 1)
+        return _result.value
+
+    def list_compiled_defaults(self) -> CompiledDefaultPage:
+        _args = _AuthorizationOperatorListCompiledDefaultsArguments()
+        _arguments = _service_encode(_write_oa_authorization_operator_list_compiled_defaults_arguments, _args, 1)
+        _service_decode(_read_oa_authorization_operator_list_compiled_defaults_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@1", "ListCompiledDefaults", _arguments), "abstraction.rights/operator@1", "ListCompiledDefaults")
+        _result = _service_decode(_read_oa_authorization_operator_list_compiled_defaults_result, _payload, 1)
         return _result.value
 
     def list_defaults(self) -> DefaultPage:
         _args = _AuthorizationOperatorListDefaultsArguments()
         _arguments = _service_encode(_write_oa_authorization_operator_list_defaults_arguments, _args, 1)
         _service_decode(_read_oa_authorization_operator_list_defaults_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@1", "ListDefaults", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@1", "ListDefaults")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@1", "ListDefaults", _arguments), "abstraction.rights/operator@1", "ListDefaults")
         _result = _service_decode(_read_oa_authorization_operator_list_defaults_result, _payload, 1)
         return _result.value
 
@@ -11702,8 +12333,7 @@ class AuthorizationOperatorClient(AuthorizationOperator):
         _args.wait_ms = wait_ms
         _arguments = _service_encode(_write_oa_authorization_operator_request_change_arguments, _args, 1)
         _service_decode(_read_oa_authorization_operator_request_change_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@1", "RequestChange", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@1", "RequestChange")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@1", "RequestChange", _arguments), "abstraction.rights/operator@1", "RequestChange")
         _result = _service_decode(_read_oa_authorization_operator_request_change_result, _payload, 1)
         return _result.value
 
@@ -11715,8 +12345,7 @@ class AuthorizationOperatorClient(AuthorizationOperator):
         _args.wait_ms = wait_ms
         _arguments = _service_encode(_write_oa_authorization_operator_observe_change_request_arguments, _args, 1)
         _service_decode(_read_oa_authorization_operator_observe_change_request_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@1", "ObserveChangeRequest", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@1", "ObserveChangeRequest")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@1", "ObserveChangeRequest", _arguments), "abstraction.rights/operator@1", "ObserveChangeRequest")
         _result = _service_decode(_read_oa_authorization_operator_observe_change_request_result, _payload, 1)
         return _result.value
 
@@ -11724,8 +12353,7 @@ class AuthorizationOperatorClient(AuthorizationOperator):
         _args = _AuthorizationOperatorListChangeRequestsArguments()
         _arguments = _service_encode(_write_oa_authorization_operator_list_change_requests_arguments, _args, 1)
         _service_decode(_read_oa_authorization_operator_list_change_requests_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@1", "ListChangeRequests", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@1", "ListChangeRequests")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@1", "ListChangeRequests", _arguments), "abstraction.rights/operator@1", "ListChangeRequests")
         _result = _service_decode(_read_oa_authorization_operator_list_change_requests_result, _payload, 1)
         return _result.value
 
@@ -11739,10 +12367,385 @@ class AuthorizationOperatorClient(AuthorizationOperator):
         _args.on = on
         _arguments = _service_encode(_write_oa_authorization_operator_set_default_arguments, _args, 1)
         _service_decode(_read_oa_authorization_operator_set_default_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@1", "SetDefault", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@1", "SetDefault")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@1", "SetDefault", _arguments), "abstraction.rights/operator@1", "SetDefault")
         _result = _service_decode(_read_oa_authorization_operator_set_default_result, _payload, 1)
         return _result.value
+
+
+class AuthorizationOperatorDispatcher:
+    """Answers abstraction.rights/operator@1 frames with handler, an object with AuthorizationOperator's methods.
+
+    Every argument is decoded and validated before the handler is called.
+    A handler's ServiceError becomes the reply's code and message; any other
+    exception reads internal and is written to standard error, and a
+    result the contract refuses reads invalid_result. A handler method
+    ready() returning (bool, str), and describe_metadata() returning
+    (guarantees, capabilities), feed endpoint@1 Describe.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def service_contract(self):
+        """The wire name serve_endpoint routes this dispatcher's frames by."""
+        return "abstraction.rights/operator@1"
+
+    def describe_service(self):
+        """(contract, ready, why) as abstraction.facade/endpoint@1 Describe lists it."""
+        ready = getattr(self.handler, "ready", None)
+        if ready is None:
+            return "abstraction.rights/operator@1", True, ""
+        ok, why = ready()
+        return "abstraction.rights/operator@1", bool(ok), "" if ok else why
+
+    def describe_service_metadata(self):
+        """The handler's optional (guarantees, capabilities) display facts."""
+        metadata = getattr(self.handler, "describe_metadata", None)
+        return metadata() if metadata is not None else ([], {})
+
+    def write_frame(self, frame):
+        request = _service_payload(frame)
+        if request.service != "abstraction.rights/operator@1":
+            raise DispatchError("unknown_service")
+        if request.method == "ObservePolicy":
+            raise DispatchError("wrong_mode")
+        if request.method == "RegisterDescribedAction":
+            raise DispatchError("wrong_mode")
+        if request.method == "ApplyFirstUseAllow":
+            raise DispatchError("wrong_mode")
+        if request.method == "ListPolicy":
+            raise DispatchError("wrong_mode")
+        if request.method == "SetRule":
+            raise DispatchError("wrong_mode")
+        if request.method == "RevokeRule":
+            raise DispatchError("wrong_mode")
+        if request.method == "StopAnswerer":
+            raise DispatchError("wrong_mode")
+        if request.method == "RevokeAnswerPermits":
+            raise DispatchError("wrong_mode")
+        if request.method == "SetRuleFor":
+            raise DispatchError("wrong_mode")
+        if request.method == "SetRulesFor":
+            raise DispatchError("wrong_mode")
+        if request.method == "ReadRule":
+            raise DispatchError("wrong_mode")
+        if request.method == "RegisterAction":
+            raise DispatchError("wrong_mode")
+        if request.method == "RetireAction":
+            raise DispatchError("wrong_mode")
+        if request.method == "ExplainFor":
+            raise DispatchError("wrong_mode")
+        if request.method == "ListCompiledDefaults":
+            raise DispatchError("wrong_mode")
+        if request.method == "ListDefaults":
+            raise DispatchError("wrong_mode")
+        if request.method == "RequestChange":
+            raise DispatchError("wrong_mode")
+        if request.method == "ObserveChangeRequest":
+            raise DispatchError("wrong_mode")
+        if request.method == "ListChangeRequests":
+            raise DispatchError("wrong_mode")
+        if request.method == "SetDefault":
+            raise DispatchError("wrong_mode")
+        raise DispatchError("unknown_method")
+
+    def exchange_frame(self, frame, closed=None):
+        """Answers frame. closed, a threading.Event the receiver sets when the
+        caller's connection closes, and the frame's timeout_ms make the
+        CallContext the handler reads through call_context()."""
+        request = _service_payload(frame)
+        if request.service == "abstraction.facade/endpoint@1":
+            return _describe_endpoint(request, "", "", (self,))
+        if request.service != "abstraction.rights/operator@1":
+            return _service_reply(request, "", DispatchError("unknown_service"))
+        token = _CALL.set(_call_context(request, closed))
+        try:
+            if request.method == "ObservePolicy":
+                args = _service_decode(_read_oa_authorization_operator_observe_policy_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_observe_policy(args))
+            if request.method == "RegisterDescribedAction":
+                args = _service_decode(_read_oa_authorization_operator_register_described_action_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_register_described_action(args))
+            if request.method == "ApplyFirstUseAllow":
+                args = _service_decode(_read_oa_authorization_operator_apply_first_use_allow_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_apply_first_use_allow(args))
+            if request.method == "ListPolicy":
+                args = _service_decode(_read_oa_authorization_operator_list_policy_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_list_policy(args))
+            if request.method == "SetRule":
+                args = _service_decode(_read_oa_authorization_operator_set_rule_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_set_rule(args))
+            if request.method == "RevokeRule":
+                args = _service_decode(_read_oa_authorization_operator_revoke_rule_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_revoke_rule(args))
+            if request.method == "StopAnswerer":
+                args = _service_decode(_read_oa_authorization_operator_stop_answerer_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_stop_answerer(args))
+            if request.method == "RevokeAnswerPermits":
+                args = _service_decode(_read_oa_authorization_operator_revoke_answer_permits_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_revoke_answer_permits(args))
+            if request.method == "SetRuleFor":
+                args = _service_decode(_read_oa_authorization_operator_set_rule_for_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_set_rule_for(args))
+            if request.method == "SetRulesFor":
+                args = _service_decode(_read_oa_authorization_operator_set_rules_for_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_set_rules_for(args))
+            if request.method == "ReadRule":
+                args = _service_decode(_read_oa_authorization_operator_read_rule_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_read_rule(args))
+            if request.method == "RegisterAction":
+                args = _service_decode(_read_oa_authorization_operator_register_action_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_register_action(args))
+            if request.method == "RetireAction":
+                args = _service_decode(_read_oa_authorization_operator_retire_action_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_retire_action(args))
+            if request.method == "ExplainFor":
+                args = _service_decode(_read_oa_authorization_operator_explain_for_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_explain_for(args))
+            if request.method == "ListCompiledDefaults":
+                args = _service_decode(_read_oa_authorization_operator_list_compiled_defaults_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_list_compiled_defaults(args))
+            if request.method == "ListDefaults":
+                args = _service_decode(_read_oa_authorization_operator_list_defaults_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_list_defaults(args))
+            if request.method == "RequestChange":
+                args = _service_decode(_read_oa_authorization_operator_request_change_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_request_change(args))
+            if request.method == "ObserveChangeRequest":
+                args = _service_decode(_read_oa_authorization_operator_observe_change_request_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_observe_change_request(args))
+            if request.method == "ListChangeRequests":
+                args = _service_decode(_read_oa_authorization_operator_list_change_requests_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_list_change_requests(args))
+            if request.method == "SetDefault":
+                args = _service_decode(_read_oa_authorization_operator_set_default_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_set_default(args))
+            raise DispatchError("unknown_method")
+        except (ServiceError, DispatchError, Refusal) as error:
+            failure = error
+        finally:
+            _CALL.reset(token)
+        return _service_reply(request, "", failure)
+
+    def _invoke_observe_policy(self, args):
+        try:
+            result = self.handler.observe_policy(args.after, args.wait_ms)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@1", "ObservePolicy")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationOperatorObservePolicyResult, _write_oa_authorization_operator_observe_policy_result, _read_oa_authorization_operator_observe_policy_result, "PolicyObservation", result)
+        return payload
+
+    def _invoke_register_described_action(self, args):
+        try:
+            result = self.handler.register_described_action(args.expected_revision, args.description)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@1", "RegisterDescribedAction")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationOperatorRegisterDescribedActionResult, _write_oa_authorization_operator_register_described_action_result, _read_oa_authorization_operator_register_described_action_result, "DescriptionEdit", result)
+        return payload
+
+    def _invoke_apply_first_use_allow(self, args):
+        try:
+            result = self.handler.apply_first_use_allow(args.expected_revision, args.question_id)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@1", "ApplyFirstUseAllow")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationOperatorApplyFirstUseAllowResult, _write_oa_authorization_operator_apply_first_use_allow_result, _read_oa_authorization_operator_apply_first_use_allow_result, "PolicyEdit", result)
+        return payload
+
+    def _invoke_list_policy(self, args):
+        try:
+            result = self.handler.list_policy(args.cursor, args.limit)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@1", "ListPolicy")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationOperatorListPolicyResult, _write_oa_authorization_operator_list_policy_result, _read_oa_authorization_operator_list_policy_result, "PolicyPage", result)
+        return payload
+
+    def _invoke_set_rule(self, args):
+        try:
+            result = self.handler.set_rule(args.expected_revision, args.rule)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@1", "SetRule")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationOperatorSetRuleResult, _write_oa_authorization_operator_set_rule_result, _read_oa_authorization_operator_set_rule_result, "PolicyEdit", result)
+        return payload
+
+    def _invoke_revoke_rule(self, args):
+        try:
+            result = self.handler.revoke_rule(args.expected_revision, args.subject, args.action, args.resource)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@1", "RevokeRule")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationOperatorRevokeRuleResult, _write_oa_authorization_operator_revoke_rule_result, _read_oa_authorization_operator_revoke_rule_result, "PolicyEdit", result)
+        return payload
+
+    def _invoke_stop_answerer(self, args):
+        try:
+            result = self.handler.stop_answerer(args.expected_revision, args.answerer, args.also_revoke_grants)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@1", "StopAnswerer")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationOperatorStopAnswererResult, _write_oa_authorization_operator_stop_answerer_result, _read_oa_authorization_operator_stop_answerer_result, "PolicyEdit", result)
+        return payload
+
+    def _invoke_revoke_answer_permits(self, args):
+        try:
+            result = self.handler.revoke_answer_permits(args.expected_revision, args.answerer, args.target, args.actions, args.resource, args.question_id)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@1", "RevokeAnswerPermits")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationOperatorRevokeAnswerPermitsResult, _write_oa_authorization_operator_revoke_answer_permits_result, _read_oa_authorization_operator_revoke_answer_permits_result, "PolicyEdit", result)
+        return payload
+
+    def _invoke_set_rule_for(self, args):
+        try:
+            result = self.handler.set_rule_for(args.expected_revision, args.rule, args.ttl_ms, args.why)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@1", "SetRuleFor")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationOperatorSetRuleForResult, _write_oa_authorization_operator_set_rule_for_result, _read_oa_authorization_operator_set_rule_for_result, "PolicyEdit", result)
+        return payload
+
+    def _invoke_set_rules_for(self, args):
+        try:
+            result = self.handler.set_rules_for(args.expected_revision, args.rules, args.ttl_ms, args.why)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@1", "SetRulesFor")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationOperatorSetRulesForResult, _write_oa_authorization_operator_set_rules_for_result, _read_oa_authorization_operator_set_rules_for_result, "PolicyEdit", result)
+        return payload
+
+    def _invoke_read_rule(self, args):
+        try:
+            result = self.handler.read_rule(args.subject, args.action, args.resource)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@1", "ReadRule")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationOperatorReadRuleResult, _write_oa_authorization_operator_read_rule_result, _read_oa_authorization_operator_read_rule_result, "RuleRead", result)
+        return payload
+
+    def _invoke_register_action(self, args):
+        try:
+            result = self.handler.register_action(args.expected_revision, args.action)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@1", "RegisterAction")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationOperatorRegisterActionResult, _write_oa_authorization_operator_register_action_result, _read_oa_authorization_operator_register_action_result, "ActionEdit", result)
+        return payload
+
+    def _invoke_retire_action(self, args):
+        try:
+            result = self.handler.retire_action(args.expected_revision, args.action)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@1", "RetireAction")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationOperatorRetireActionResult, _write_oa_authorization_operator_retire_action_result, _read_oa_authorization_operator_retire_action_result, "ActionEdit", result)
+        return payload
+
+    def _invoke_explain_for(self, args):
+        try:
+            result = self.handler.explain_for(args.subject, args.action, args.resource)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@1", "ExplainFor")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationOperatorExplainForResult, _write_oa_authorization_operator_explain_for_result, _read_oa_authorization_operator_explain_for_result, "DecisionExplanation", result)
+        return payload
+
+    def _invoke_list_compiled_defaults(self, args):
+        try:
+            result = self.handler.list_compiled_defaults()
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@1", "ListCompiledDefaults")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationOperatorListCompiledDefaultsResult, _write_oa_authorization_operator_list_compiled_defaults_result, _read_oa_authorization_operator_list_compiled_defaults_result, "CompiledDefaultPage", result)
+        return payload
+
+    def _invoke_list_defaults(self, args):
+        try:
+            result = self.handler.list_defaults()
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@1", "ListDefaults")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationOperatorListDefaultsResult, _write_oa_authorization_operator_list_defaults_result, _read_oa_authorization_operator_list_defaults_result, "DefaultPage", result)
+        return payload
+
+    def _invoke_request_change(self, args):
+        try:
+            result = self.handler.request_change(args.change, args.wait_ms)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@1", "RequestChange")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationOperatorRequestChangeResult, _write_oa_authorization_operator_request_change_result, _read_oa_authorization_operator_request_change_result, "ChangeRequestState", result)
+        return payload
+
+    def _invoke_observe_change_request(self, args):
+        try:
+            result = self.handler.observe_change_request(args.id, args.wait_ms)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@1", "ObserveChangeRequest")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationOperatorObserveChangeRequestResult, _write_oa_authorization_operator_observe_change_request_result, _read_oa_authorization_operator_observe_change_request_result, "ChangeRequestState", result)
+        return payload
+
+    def _invoke_list_change_requests(self, args):
+        try:
+            result = self.handler.list_change_requests()
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@1", "ListChangeRequests")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationOperatorListChangeRequestsResult, _write_oa_authorization_operator_list_change_requests_result, _read_oa_authorization_operator_list_change_requests_result, "ChangeRequestPage", result)
+        return payload
+
+    def _invoke_set_default(self, args):
+        try:
+            result = self.handler.set_default(args.expected_revision, args.name, args.on)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@1", "SetDefault")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_AuthorizationOperatorSetDefaultResult, _write_oa_authorization_operator_set_default_result, _read_oa_authorization_operator_set_default_result, "DefaultEdit", result)
+        return payload
 
 
 class SelectorAuthorization:
@@ -11750,11 +12753,11 @@ class SelectorAuthorization:
     decided for One resources and All collections from one snapshot.
     authorization@1 decides exact action and resource strings; a program uses
     this service for typed selectors. The Go client type rights.Client serves
-    both services: ResolveRights binds authorization@1 for Decide, DecideFor,
-    DecideForAtLeastRevision, Require and ListActionDescriptions, and
-    ResolveRightsSelector binds this service for ListPermissionDefinitions,
-    ListPermissionBundles, CheckBatch, CheckBatchFor and
-    CheckLegacyOperationFor. A method of the other service answers
+    both services: ResolveRightsAuthorization binds authorization@1 for Decide,
+    DecideFor, DecideForAtLeastRevision, Require and ListActionDescriptions, and
+    ResolveRightsAuthorizationV2 binds this service for
+    ListPermissionDefinitions, ListPermissionBundles, CheckBatch, CheckBatchFor
+    and CheckLegacyOperationFor. A method of the other service answers
     unknown_method."""
 
     def list_permission_definitions(self, cursor: str, limit: int) -> PermissionDefinitionPage:
@@ -11809,8 +12812,7 @@ class SelectorAuthorizationClient(SelectorAuthorization):
         _args.limit = limit
         _arguments = _service_encode(_write_oa_selector_authorization_list_permission_definitions_arguments, _args, 1)
         _service_decode(_read_oa_selector_authorization_list_permission_definitions_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/authorization@2", "ListPermissionDefinitions", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/authorization@2", "ListPermissionDefinitions")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/authorization@2", "ListPermissionDefinitions", _arguments), "abstraction.rights/authorization@2", "ListPermissionDefinitions")
         _result = _service_decode(_read_oa_selector_authorization_list_permission_definitions_result, _payload, 1)
         return _result.value
 
@@ -11822,8 +12824,7 @@ class SelectorAuthorizationClient(SelectorAuthorization):
         _args.limit = limit
         _arguments = _service_encode(_write_oa_selector_authorization_list_permission_bundles_arguments, _args, 1)
         _service_decode(_read_oa_selector_authorization_list_permission_bundles_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/authorization@2", "ListPermissionBundles", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/authorization@2", "ListPermissionBundles")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/authorization@2", "ListPermissionBundles", _arguments), "abstraction.rights/authorization@2", "ListPermissionBundles")
         _result = _service_decode(_read_oa_selector_authorization_list_permission_bundles_result, _payload, 1)
         return _result.value
 
@@ -11833,8 +12834,7 @@ class SelectorAuthorizationClient(SelectorAuthorization):
         _args.request = request
         _arguments = _service_encode(_write_oa_selector_authorization_check_batch_arguments, _args, 1)
         _service_decode(_read_oa_selector_authorization_check_batch_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/authorization@2", "CheckBatch", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/authorization@2", "CheckBatch")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/authorization@2", "CheckBatch", _arguments), "abstraction.rights/authorization@2", "CheckBatch")
         _result = _service_decode(_read_oa_selector_authorization_check_batch_result, _payload, 1)
         return _result.value
 
@@ -11846,8 +12846,7 @@ class SelectorAuthorizationClient(SelectorAuthorization):
         _args.request = request
         _arguments = _service_encode(_write_oa_selector_authorization_check_batch_for_arguments, _args, 1)
         _service_decode(_read_oa_selector_authorization_check_batch_for_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/authorization@2", "CheckBatchFor", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/authorization@2", "CheckBatchFor")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/authorization@2", "CheckBatchFor", _arguments), "abstraction.rights/authorization@2", "CheckBatchFor")
         _result = _service_decode(_read_oa_selector_authorization_check_batch_for_result, _payload, 1)
         return _result.value
 
@@ -11859,10 +12858,145 @@ class SelectorAuthorizationClient(SelectorAuthorization):
         _args.request = request
         _arguments = _service_encode(_write_oa_selector_authorization_check_legacy_operation_for_arguments, _args, 1)
         _service_decode(_read_oa_selector_authorization_check_legacy_operation_for_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/authorization@2", "CheckLegacyOperationFor", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/authorization@2", "CheckLegacyOperationFor")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/authorization@2", "CheckLegacyOperationFor", _arguments), "abstraction.rights/authorization@2", "CheckLegacyOperationFor")
         _result = _service_decode(_read_oa_selector_authorization_check_legacy_operation_for_result, _payload, 1)
         return _result.value
+
+
+class SelectorAuthorizationDispatcher:
+    """Answers abstraction.rights/authorization@2 frames with handler, an object with SelectorAuthorization's methods.
+
+    Every argument is decoded and validated before the handler is called.
+    A handler's ServiceError becomes the reply's code and message; any other
+    exception reads internal and is written to standard error, and a
+    result the contract refuses reads invalid_result. A handler method
+    ready() returning (bool, str), and describe_metadata() returning
+    (guarantees, capabilities), feed endpoint@1 Describe.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def service_contract(self):
+        """The wire name serve_endpoint routes this dispatcher's frames by."""
+        return "abstraction.rights/authorization@2"
+
+    def describe_service(self):
+        """(contract, ready, why) as abstraction.facade/endpoint@1 Describe lists it."""
+        ready = getattr(self.handler, "ready", None)
+        if ready is None:
+            return "abstraction.rights/authorization@2", True, ""
+        ok, why = ready()
+        return "abstraction.rights/authorization@2", bool(ok), "" if ok else why
+
+    def describe_service_metadata(self):
+        """The handler's optional (guarantees, capabilities) display facts."""
+        metadata = getattr(self.handler, "describe_metadata", None)
+        return metadata() if metadata is not None else ([], {})
+
+    def write_frame(self, frame):
+        request = _service_payload(frame)
+        if request.service != "abstraction.rights/authorization@2":
+            raise DispatchError("unknown_service")
+        if request.method == "ListPermissionDefinitions":
+            raise DispatchError("wrong_mode")
+        if request.method == "ListPermissionBundles":
+            raise DispatchError("wrong_mode")
+        if request.method == "CheckBatch":
+            raise DispatchError("wrong_mode")
+        if request.method == "CheckBatchFor":
+            raise DispatchError("wrong_mode")
+        if request.method == "CheckLegacyOperationFor":
+            raise DispatchError("wrong_mode")
+        raise DispatchError("unknown_method")
+
+    def exchange_frame(self, frame, closed=None):
+        """Answers frame. closed, a threading.Event the receiver sets when the
+        caller's connection closes, and the frame's timeout_ms make the
+        CallContext the handler reads through call_context()."""
+        request = _service_payload(frame)
+        if request.service == "abstraction.facade/endpoint@1":
+            return _describe_endpoint(request, "", "", (self,))
+        if request.service != "abstraction.rights/authorization@2":
+            return _service_reply(request, "", DispatchError("unknown_service"))
+        token = _CALL.set(_call_context(request, closed))
+        try:
+            if request.method == "ListPermissionDefinitions":
+                args = _service_decode(_read_oa_selector_authorization_list_permission_definitions_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_list_permission_definitions(args))
+            if request.method == "ListPermissionBundles":
+                args = _service_decode(_read_oa_selector_authorization_list_permission_bundles_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_list_permission_bundles(args))
+            if request.method == "CheckBatch":
+                args = _service_decode(_read_oa_selector_authorization_check_batch_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_check_batch(args))
+            if request.method == "CheckBatchFor":
+                args = _service_decode(_read_oa_selector_authorization_check_batch_for_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_check_batch_for(args))
+            if request.method == "CheckLegacyOperationFor":
+                args = _service_decode(_read_oa_selector_authorization_check_legacy_operation_for_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_check_legacy_operation_for(args))
+            raise DispatchError("unknown_method")
+        except (ServiceError, DispatchError, Refusal) as error:
+            failure = error
+        finally:
+            _CALL.reset(token)
+        return _service_reply(request, "", failure)
+
+    def _invoke_list_permission_definitions(self, args):
+        try:
+            result = self.handler.list_permission_definitions(args.cursor, args.limit)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/authorization@2", "ListPermissionDefinitions")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_SelectorAuthorizationListPermissionDefinitionsResult, _write_oa_selector_authorization_list_permission_definitions_result, _read_oa_selector_authorization_list_permission_definitions_result, "PermissionDefinitionPage", result)
+        return payload
+
+    def _invoke_list_permission_bundles(self, args):
+        try:
+            result = self.handler.list_permission_bundles(args.cursor, args.limit)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/authorization@2", "ListPermissionBundles")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_SelectorAuthorizationListPermissionBundlesResult, _write_oa_selector_authorization_list_permission_bundles_result, _read_oa_selector_authorization_list_permission_bundles_result, "PermissionBundlePage", result)
+        return payload
+
+    def _invoke_check_batch(self, args):
+        try:
+            result = self.handler.check_batch(args.request)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/authorization@2", "CheckBatch")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_SelectorAuthorizationCheckBatchResult, _write_oa_selector_authorization_check_batch_result, _read_oa_selector_authorization_check_batch_result, "BatchDecision", result)
+        return payload
+
+    def _invoke_check_batch_for(self, args):
+        try:
+            result = self.handler.check_batch_for(args.subject, args.request)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/authorization@2", "CheckBatchFor")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_SelectorAuthorizationCheckBatchForResult, _write_oa_selector_authorization_check_batch_for_result, _read_oa_selector_authorization_check_batch_for_result, "BatchDecision", result)
+        return payload
+
+    def _invoke_check_legacy_operation_for(self, args):
+        try:
+            result = self.handler.check_legacy_operation_for(args.subject, args.request)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/authorization@2", "CheckLegacyOperationFor")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_SelectorAuthorizationCheckLegacyOperationForResult, _write_oa_selector_authorization_check_legacy_operation_for_result, _read_oa_selector_authorization_check_legacy_operation_for_result, "Decision", result)
+        return payload
 
 
 class SelectorAuthorizationOperator:
@@ -11935,8 +13069,7 @@ class SelectorAuthorizationOperatorClient(SelectorAuthorizationOperator):
         _args.limit = limit
         _arguments = _service_encode(_write_oa_selector_authorization_operator_list_selector_rules_arguments, _args, 1)
         _service_decode(_read_oa_selector_authorization_operator_list_selector_rules_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@2", "ListSelectorRules", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@2", "ListSelectorRules")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@2", "ListSelectorRules", _arguments), "abstraction.rights/operator@2", "ListSelectorRules")
         _result = _service_decode(_read_oa_selector_authorization_operator_list_selector_rules_result, _payload, 1)
         return _result.value
 
@@ -11948,8 +13081,7 @@ class SelectorAuthorizationOperatorClient(SelectorAuthorizationOperator):
         _args.selection = selection
         _arguments = _service_encode(_write_oa_selector_authorization_operator_read_selector_rule_arguments, _args, 1)
         _service_decode(_read_oa_selector_authorization_operator_read_selector_rule_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@2", "ReadSelectorRule", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@2", "ReadSelectorRule")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@2", "ReadSelectorRule", _arguments), "abstraction.rights/operator@2", "ReadSelectorRule")
         _result = _service_decode(_read_oa_selector_authorization_operator_read_selector_rule_result, _payload, 1)
         return _result.value
 
@@ -11965,8 +13097,7 @@ class SelectorAuthorizationOperatorClient(SelectorAuthorizationOperator):
         _args.why = why
         _arguments = _service_encode(_write_oa_selector_authorization_operator_set_selector_rule_arguments, _args, 1)
         _service_decode(_read_oa_selector_authorization_operator_set_selector_rule_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@2", "SetSelectorRule", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@2", "SetSelectorRule")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@2", "SetSelectorRule", _arguments), "abstraction.rights/operator@2", "SetSelectorRule")
         _result = _service_decode(_read_oa_selector_authorization_operator_set_selector_rule_result, _payload, 1)
         return _result.value
 
@@ -11980,8 +13111,7 @@ class SelectorAuthorizationOperatorClient(SelectorAuthorizationOperator):
         _args.selection = selection
         _arguments = _service_encode(_write_oa_selector_authorization_operator_remove_selector_rule_arguments, _args, 1)
         _service_decode(_read_oa_selector_authorization_operator_remove_selector_rule_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@2", "RemoveSelectorRule", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@2", "RemoveSelectorRule")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@2", "RemoveSelectorRule", _arguments), "abstraction.rights/operator@2", "RemoveSelectorRule")
         _result = _service_decode(_read_oa_selector_authorization_operator_remove_selector_rule_result, _payload, 1)
         return _result.value
 
@@ -12001,8 +13131,7 @@ class SelectorAuthorizationOperatorClient(SelectorAuthorizationOperator):
         _args.why = why
         _arguments = _service_encode(_write_oa_selector_authorization_operator_apply_bundle_arguments, _args, 1)
         _service_decode(_read_oa_selector_authorization_operator_apply_bundle_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@2", "ApplyBundle", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@2", "ApplyBundle")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@2", "ApplyBundle", _arguments), "abstraction.rights/operator@2", "ApplyBundle")
         _result = _service_decode(_read_oa_selector_authorization_operator_apply_bundle_result, _payload, 1)
         return _result.value
 
@@ -12016,8 +13145,7 @@ class SelectorAuthorizationOperatorClient(SelectorAuthorizationOperator):
         _args.origin_id = origin_id
         _arguments = _service_encode(_write_oa_selector_authorization_operator_remove_bundle_arguments, _args, 1)
         _service_decode(_read_oa_selector_authorization_operator_remove_bundle_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@2", "RemoveBundle", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@2", "RemoveBundle")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@2", "RemoveBundle", _arguments), "abstraction.rights/operator@2", "RemoveBundle")
         _result = _service_decode(_read_oa_selector_authorization_operator_remove_bundle_result, _payload, 1)
         return _result.value
 
@@ -12029,8 +13157,7 @@ class SelectorAuthorizationOperatorClient(SelectorAuthorizationOperator):
         _args.question_id = question_id
         _arguments = _service_encode(_write_oa_selector_authorization_operator_apply_permission_allow_arguments, _args, 1)
         _service_decode(_read_oa_selector_authorization_operator_apply_permission_allow_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@2", "ApplyPermissionAllow", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@2", "ApplyPermissionAllow")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@2", "ApplyPermissionAllow", _arguments), "abstraction.rights/operator@2", "ApplyPermissionAllow")
         _result = _service_decode(_read_oa_selector_authorization_operator_apply_permission_allow_result, _payload, 1)
         return _result.value
 
@@ -12042,10 +13169,193 @@ class SelectorAuthorizationOperatorClient(SelectorAuthorizationOperator):
         _args.question_id = question_id
         _arguments = _service_encode(_write_oa_selector_authorization_operator_undo_permission_effect_arguments, _args, 1)
         _service_decode(_read_oa_selector_authorization_operator_undo_permission_effect_arguments, _arguments, 1)
-        _request = _service_request("abstraction.rights/operator@2", "UndoPermissionEffect", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.rights/operator@2", "UndoPermissionEffect")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@2", "UndoPermissionEffect", _arguments), "abstraction.rights/operator@2", "UndoPermissionEffect")
         _result = _service_decode(_read_oa_selector_authorization_operator_undo_permission_effect_result, _payload, 1)
         return _result.value
+
+
+class SelectorAuthorizationOperatorDispatcher:
+    """Answers abstraction.rights/operator@2 frames with handler, an object with SelectorAuthorizationOperator's methods.
+
+    Every argument is decoded and validated before the handler is called.
+    A handler's ServiceError becomes the reply's code and message; any other
+    exception reads internal and is written to standard error, and a
+    result the contract refuses reads invalid_result. A handler method
+    ready() returning (bool, str), and describe_metadata() returning
+    (guarantees, capabilities), feed endpoint@1 Describe.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def service_contract(self):
+        """The wire name serve_endpoint routes this dispatcher's frames by."""
+        return "abstraction.rights/operator@2"
+
+    def describe_service(self):
+        """(contract, ready, why) as abstraction.facade/endpoint@1 Describe lists it."""
+        ready = getattr(self.handler, "ready", None)
+        if ready is None:
+            return "abstraction.rights/operator@2", True, ""
+        ok, why = ready()
+        return "abstraction.rights/operator@2", bool(ok), "" if ok else why
+
+    def describe_service_metadata(self):
+        """The handler's optional (guarantees, capabilities) display facts."""
+        metadata = getattr(self.handler, "describe_metadata", None)
+        return metadata() if metadata is not None else ([], {})
+
+    def write_frame(self, frame):
+        request = _service_payload(frame)
+        if request.service != "abstraction.rights/operator@2":
+            raise DispatchError("unknown_service")
+        if request.method == "ListSelectorRules":
+            raise DispatchError("wrong_mode")
+        if request.method == "ReadSelectorRule":
+            raise DispatchError("wrong_mode")
+        if request.method == "SetSelectorRule":
+            raise DispatchError("wrong_mode")
+        if request.method == "RemoveSelectorRule":
+            raise DispatchError("wrong_mode")
+        if request.method == "ApplyBundle":
+            raise DispatchError("wrong_mode")
+        if request.method == "RemoveBundle":
+            raise DispatchError("wrong_mode")
+        if request.method == "ApplyPermissionAllow":
+            raise DispatchError("wrong_mode")
+        if request.method == "UndoPermissionEffect":
+            raise DispatchError("wrong_mode")
+        raise DispatchError("unknown_method")
+
+    def exchange_frame(self, frame, closed=None):
+        """Answers frame. closed, a threading.Event the receiver sets when the
+        caller's connection closes, and the frame's timeout_ms make the
+        CallContext the handler reads through call_context()."""
+        request = _service_payload(frame)
+        if request.service == "abstraction.facade/endpoint@1":
+            return _describe_endpoint(request, "", "", (self,))
+        if request.service != "abstraction.rights/operator@2":
+            return _service_reply(request, "", DispatchError("unknown_service"))
+        token = _CALL.set(_call_context(request, closed))
+        try:
+            if request.method == "ListSelectorRules":
+                args = _service_decode(_read_oa_selector_authorization_operator_list_selector_rules_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_list_selector_rules(args))
+            if request.method == "ReadSelectorRule":
+                args = _service_decode(_read_oa_selector_authorization_operator_read_selector_rule_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_read_selector_rule(args))
+            if request.method == "SetSelectorRule":
+                args = _service_decode(_read_oa_selector_authorization_operator_set_selector_rule_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_set_selector_rule(args))
+            if request.method == "RemoveSelectorRule":
+                args = _service_decode(_read_oa_selector_authorization_operator_remove_selector_rule_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_remove_selector_rule(args))
+            if request.method == "ApplyBundle":
+                args = _service_decode(_read_oa_selector_authorization_operator_apply_bundle_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_apply_bundle(args))
+            if request.method == "RemoveBundle":
+                args = _service_decode(_read_oa_selector_authorization_operator_remove_bundle_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_remove_bundle(args))
+            if request.method == "ApplyPermissionAllow":
+                args = _service_decode(_read_oa_selector_authorization_operator_apply_permission_allow_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_apply_permission_allow(args))
+            if request.method == "UndoPermissionEffect":
+                args = _service_decode(_read_oa_selector_authorization_operator_undo_permission_effect_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_undo_permission_effect(args))
+            raise DispatchError("unknown_method")
+        except (ServiceError, DispatchError, Refusal) as error:
+            failure = error
+        finally:
+            _CALL.reset(token)
+        return _service_reply(request, "", failure)
+
+    def _invoke_list_selector_rules(self, args):
+        try:
+            result = self.handler.list_selector_rules(args.cursor, args.limit)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@2", "ListSelectorRules")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_SelectorAuthorizationOperatorListSelectorRulesResult, _write_oa_selector_authorization_operator_list_selector_rules_result, _read_oa_selector_authorization_operator_list_selector_rules_result, "SelectorRulePage", result)
+        return payload
+
+    def _invoke_read_selector_rule(self, args):
+        try:
+            result = self.handler.read_selector_rule(args.subject, args.selection)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@2", "ReadSelectorRule")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_SelectorAuthorizationOperatorReadSelectorRuleResult, _write_oa_selector_authorization_operator_read_selector_rule_result, _read_oa_selector_authorization_operator_read_selector_rule_result, "SelectorRuleRead", result)
+        return payload
+
+    def _invoke_set_selector_rule(self, args):
+        try:
+            result = self.handler.set_selector_rule(args.expected_revision, args.rule, args.ttl_ms, args.why)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@2", "SetSelectorRule")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_SelectorAuthorizationOperatorSetSelectorRuleResult, _write_oa_selector_authorization_operator_set_selector_rule_result, _read_oa_selector_authorization_operator_set_selector_rule_result, "SelectorEdit", result)
+        return payload
+
+    def _invoke_remove_selector_rule(self, args):
+        try:
+            result = self.handler.remove_selector_rule(args.expected_revision, args.subject, args.selection)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@2", "RemoveSelectorRule")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_SelectorAuthorizationOperatorRemoveSelectorRuleResult, _write_oa_selector_authorization_operator_remove_selector_rule_result, _read_oa_selector_authorization_operator_remove_selector_rule_result, "SelectorEdit", result)
+        return payload
+
+    def _invoke_apply_bundle(self, args):
+        try:
+            result = self.handler.apply_bundle(args.expected_revision, args.subject, args.bundle_ref, args.selector, args.ttl_ms, args.why)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@2", "ApplyBundle")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_SelectorAuthorizationOperatorApplyBundleResult, _write_oa_selector_authorization_operator_apply_bundle_result, _read_oa_selector_authorization_operator_apply_bundle_result, "SelectorEdit", result)
+        return payload
+
+    def _invoke_remove_bundle(self, args):
+        try:
+            result = self.handler.remove_bundle(args.expected_revision, args.subject, args.origin_id)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@2", "RemoveBundle")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_SelectorAuthorizationOperatorRemoveBundleResult, _write_oa_selector_authorization_operator_remove_bundle_result, _read_oa_selector_authorization_operator_remove_bundle_result, "SelectorEdit", result)
+        return payload
+
+    def _invoke_apply_permission_allow(self, args):
+        try:
+            result = self.handler.apply_permission_allow(args.expected_revision, args.question_id)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@2", "ApplyPermissionAllow")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_SelectorAuthorizationOperatorApplyPermissionAllowResult, _write_oa_selector_authorization_operator_apply_permission_allow_result, _read_oa_selector_authorization_operator_apply_permission_allow_result, "SelectorEdit", result)
+        return payload
+
+    def _invoke_undo_permission_effect(self, args):
+        try:
+            result = self.handler.undo_permission_effect(args.expected_revision, args.question_id)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@2", "UndoPermissionEffect")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_SelectorAuthorizationOperatorUndoPermissionEffectResult, _write_oa_selector_authorization_operator_undo_permission_effect_result, _read_oa_selector_authorization_operator_undo_permission_effect_result, "SelectorEdit", result)
+        return payload
 
 
 _NAMED_IMPORTED = {}
@@ -12074,6 +13384,8 @@ _NAMED_RECORDS = {
     "DescriptionPage": (DescriptionPage, [("outcome", "enum", "never"), ("revision", "string", "never"), ("actions", "list<DescribedAction>", "never"), ("next", "string", "never"), ("complete", "bool", "never"), ]),
     "AccountDefault": (AccountDefault, [("name", "string", "never"), ("action", "string", "never"), ("resource", "string", "never"), ("every_resource", "bool", "never"), ("on", "bool", "never"), ("set_by", "Subject", "absent"), ("set_at", "string", "absent"), ]),
     "DefaultPage": (DefaultPage, [("outcome", "enum", "never"), ("revision", "string", "never"), ("defaults", "list<AccountDefault>", "never"), ]),
+    "CompiledDefault": (CompiledDefault, [("name", "string", "never"), ("action", "string", "never"), ("resource", "string", "never"), ]),
+    "CompiledDefaultPage": (CompiledDefaultPage, [("outcome", "enum", "never"), ("defaults", "list<CompiledDefault>", "never"), ]),
     "DefaultEdit": (DefaultEdit, [("outcome", "enum", "never"), ("revision", "string", "never"), ("current", "AccountDefault", "absent"), ]),
     "DecisionExplanation": (DecisionExplanation, [("outcome", "enum", "never"), ("policy_revision", "string", "absent"), ("source", "enum", "absent"), ("default_name", "string", "absent"), ]),
     "PolicyChange": (PolicyChange, [("kind", "enum", "never"), ("expected_revision", "string", "never"), ("rule", "PolicyRule", "absent"), ("ttl_ms", "i64", "zero"), ("why", "string", "zero"), ("name", "string", "zero"), ("on", "bool", "zero"), ("action", "string", "zero"), ("program", "string", "zero"), ("rules", "list<PolicyRule>", "zero"), ("address", "string", "zero"), ]),
@@ -12242,6 +13554,14 @@ def _check_account_default(v, depth=0, limit=_DEPTH_LIMIT):
 
 def _check_default_page(v, depth=0, limit=_DEPTH_LIMIT):
     _named_check("DefaultPage", v, depth, min(limit, _DEPTH_LIMIT))
+
+
+def _check_compiled_default(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("CompiledDefault", v, depth, min(limit, _DEPTH_LIMIT))
+
+
+def _check_compiled_default_page(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("CompiledDefaultPage", v, depth, min(limit, _DEPTH_LIMIT))
 
 
 def _check_default_edit(v, depth=0, limit=_DEPTH_LIMIT):
@@ -13137,6 +14457,76 @@ def encode_default_page(v):
 
 def decode_default_page(data):
     v, n = _decode_default_page_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
+def _decode_compiled_default_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_compiled_default(r)
+    return v, r.pos
+
+
+def _encode_compiled_default_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_compiled_default(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_compiled_default(out, v, depth)
+    _decode_compiled_default_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_compiled_default(v):
+    return _encode_compiled_default_at(v, 0) + "\n".encode()
+
+
+def decode_compiled_default(data):
+    v, n = _decode_compiled_default_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
+def _decode_compiled_default_page_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_compiled_default_page(r)
+    return v, r.pos
+
+
+def _encode_compiled_default_page_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_compiled_default_page(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_compiled_default_page(out, v, depth)
+    _decode_compiled_default_page_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_compiled_default_page(v):
+    return _encode_compiled_default_page_at(v, 0) + "\n".encode()
+
+
+def decode_compiled_default_page(data):
+    v, n = _decode_compiled_default_page_at(data, 0, _DEPTH_LIMIT)
     r = _Reader(bytes(data))
     r.pos = n
     r.ws()

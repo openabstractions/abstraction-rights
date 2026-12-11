@@ -14,7 +14,7 @@ import (
 	"strings"
 
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 // A Gate decides one action on one resource for a caller a receiving service
@@ -99,7 +99,7 @@ func Local(namespace string) (Gate, error) {
 // account permits a caller under the named account and refuses every other.
 func account(owner string) Gate {
 	return func(_ context.Context, peer *identity.Peer, _, _ string) error {
-		subject, err := client.SubjectFromPeer(peer)
+		subject, err := enforce.SubjectFromPeer(peer)
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrUnavailable, err)
 		}
