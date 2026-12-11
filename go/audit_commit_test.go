@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"testing"
@@ -50,7 +51,7 @@ func storedHead(t *testing.T, path string) *AuditHead {
 // seam refuses the edit, the decision file keeps its bytes, and no change is
 // announced.
 func TestAuditFailureRefusesTheEdit(t *testing.T) {
-	dir := t.TempDir()
+	dir := personfolders.TempDir(t)
 	path := filepath.Join(dir, "decisions.json")
 	p, err := LoadDecisionPolicy(path, []string{decisionAction})
 	if err != nil {
@@ -91,7 +92,7 @@ func TestAuditFailureRefusesTheEdit(t *testing.T) {
 // records the break as a replaced state naming the head the state held, so
 // the chain verifies and matches the state again, and nothing is removed.
 func TestAuditRecordsAStateTheChainDoesNotEndAt(t *testing.T) {
-	dir := t.TempDir()
+	dir := personfolders.TempDir(t)
 	path := filepath.Join(dir, "decisions.json")
 	auditPath := AuditPathFor(path)
 	p, err := LoadDecisionPolicy(path, []string{decisionAction})
@@ -183,7 +184,7 @@ func TestAuditRecordsAStateTheChainDoesNotEndAt(t *testing.T) {
 // TestAuditRefusesAMalformedPriorState: a decision file that does not read
 // refuses the edit; no entry records every rule as added or removed.
 func TestAuditRefusesAMalformedPriorState(t *testing.T) {
-	dir := t.TempDir()
+	dir := personfolders.TempDir(t)
 	path := filepath.Join(dir, "decisions.json")
 	p, err := LoadDecisionPolicy(path, []string{decisionAction})
 	if err != nil {
@@ -218,7 +219,7 @@ func TestAuditRefusesAMalformedPriorState(t *testing.T) {
 // file's profile before @7 writes the current profile with its chain head,
 // and the state reads again.
 func TestAuditedEditOfAnOlderProfileStaysReadable(t *testing.T) {
-	dir := t.TempDir()
+	dir := personfolders.TempDir(t)
 	path := filepath.Join(dir, "decisions.json")
 	p, err := LoadDecisionPolicy(path, []string{decisionAction})
 	if err != nil {

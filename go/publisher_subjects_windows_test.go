@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"os/exec"
 	"os/user"
@@ -158,7 +159,7 @@ func newPublisherFixture(t *testing.T) *publisherFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := personfolders.TempDir(t)
 	state := filepath.Join(dir, "state", "rights", "decisions.json")
 	if err := os.MkdirAll(filepath.Dir(state), 0o700); err != nil {
 		t.Fatal(err)
@@ -265,7 +266,7 @@ func TestSignedAppKeepsItsGrantAcrossUpdatesAndPathRuleConverts(t *testing.T) {
 	// A copy of the signed program outside the publisher's install roots
 	// (beside libraries its signature does not cover) keeps its path
 	// subject and its own rules: none.
-	copied := filepath.Join(t.TempDir(), "Elsewhere", "Chat.exe")
+	copied := filepath.Join(personfolders.TempDir(t), "Elsewhere", "Chat.exe")
 	install(t, copied, f.builds["2.0"])
 	elsewhere, _ := connect(t, copied)
 	if got := f.require(t, elsewhere, "chat"); got != "not_granted" {

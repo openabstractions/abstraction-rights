@@ -1,12 +1,13 @@
 package rights
 
 import (
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"path/filepath"
 	"testing"
 )
 
 func TestRevokeKillsTokensRegrantDoesNotRevive(t *testing.T) {
-	p, err := LoadPolicy(filepath.Join(t.TempDir(), "policy.json"))
+	p, err := LoadPolicy(filepath.Join(personfolders.TempDir(t), "policy.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

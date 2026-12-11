@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"slices"
@@ -281,7 +282,7 @@ func testSelectorCatalog(t *testing.T, served bool) *DefinitionCatalog {
 }
 func testSelectorPolicy(t *testing.T) (*DecisionPolicy, wire.Subject) {
 	t.Helper()
-	p, e := LoadDecisionPolicyWithDefinitions(filepath.Join(t.TempDir(), "decisions.json"), []string{selectorUse, selectorCreate, selectorManage}, testSelectorCatalog(t, true))
+	p, e := LoadDecisionPolicyWithDefinitions(filepath.Join(personfolders.TempDir(t), "decisions.json"), []string{selectorUse, selectorCreate, selectorManage}, testSelectorCatalog(t, true))
 	if e != nil {
 		t.Fatal(e)
 	}

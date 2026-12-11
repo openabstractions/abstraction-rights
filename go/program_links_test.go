@@ -5,6 +5,7 @@ package rights
 import (
 	"context"
 	"encoding/json"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,7 +20,7 @@ import (
 // returns the program at its real path and spelled through the link.
 func linkedProgram(t *testing.T) (target, viaLink string) {
 	t.Helper()
-	dir := identity.CanonicalProgramPath(t.TempDir())
+	dir := identity.CanonicalProgramPath(personfolders.TempDir(t))
 	real := filepath.Join(dir, "real")
 	if err := os.MkdirAll(real, 0o755); err != nil {
 		t.Fatal(err)
@@ -42,7 +43,7 @@ func linkPolicy(t *testing.T, rules ...decisionRule) *DecisionPolicy {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "decisions.json")
+	path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}

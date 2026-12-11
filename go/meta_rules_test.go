@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"sync"
@@ -37,7 +38,7 @@ func normalizedFixtureSubject(t testing.TB, subject wire.Subject) wire.Subject {
 
 func newMetaFixture(t *testing.T) *metaFixture {
 	t.Helper()
-	dir := t.TempDir()
+	dir := personfolders.TempDir(t)
 	program := func(name string) wire.Subject {
 		path := filepath.Join(dir, name)
 		if err := os.WriteFile(path, []byte(name), 0o755); err != nil {

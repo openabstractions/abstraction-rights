@@ -5,6 +5,7 @@ package rights
 import (
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"testing"
@@ -94,7 +95,7 @@ func TestHeldDecisionStateEndsAtEveryChange(t *testing.T) {
 // the decisions after it use what it read. A hold on an unrelated folder
 // stands for a hold whose notice arrives after the caller's own watch.
 func TestCheckStateReadsAChangeTheHoldHasNotReported(t *testing.T) {
-	quiet := t.TempDir()
+	quiet := personfolders.TempDir(t)
 	armed := armDecisionHold
 	armDecisionHold = func(string) (*watch.DirHold, error) {
 		return watch.NativeDirHold(quiet, []string{filepath.Join(quiet, "decisions.json")})

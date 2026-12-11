@@ -3,6 +3,7 @@ package rights
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"path/filepath"
 	"testing"
 
@@ -149,7 +150,7 @@ func TestQuietRefreshFailurePreservesEstablishedRefusals(t *testing.T) {
 			}
 			if scenario == "unknown" {
 				var err error
-				f.p, err = LoadDecisionPolicy(filepath.Join(t.TempDir(), "unknown.json"), []string{decisionAction})
+				f.p, err = LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "unknown.json"), []string{decisionAction})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -179,7 +180,7 @@ func TestQuietRefreshFailurePreservesEstablishedRefusals(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				f.p, err = LoadDecisionPolicyWithDefinitions(filepath.Join(t.TempDir(), "typed.json"), []string{MetaAnswerAction, selectorUse, selectorCreate, selectorManage}, base)
+				f.p, err = LoadDecisionPolicyWithDefinitions(filepath.Join(personfolders.TempDir(t), "typed.json"), []string{MetaAnswerAction, selectorUse, selectorCreate, selectorManage}, base)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -243,7 +244,7 @@ func wantExplained(t *testing.T, got wire.DecisionExplanation, outcome wire.Deci
 // default the program is excluded from, and none. It records nothing.
 func TestExplainForNamesTheDecidingStep(t *testing.T) {
 	script := scriptHost(t)
-	p := defaultsPolicy(t, filepath.Join(t.TempDir(), "decisions.json"), script)
+	p := defaultsPolicy(t, filepath.Join(personfolders.TempDir(t), "decisions.json"), script)
 	s := subject(t)
 	before := selectorRevision(t, p)
 	got := explain(t, p, s, ActionJobSubmit, ResourceDownloadJobs)

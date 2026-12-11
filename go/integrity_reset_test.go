@@ -3,6 +3,7 @@ package rights
 import (
 	"context"
 	"encoding/json"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,7 +17,7 @@ import (
 // there. A state from before the audit is proven by a record without a
 // baseline and an audit without entries.
 func TestIntegrityAtOrBeforeAResetBackup(t *testing.T) {
-	dir := t.TempDir()
+	dir := personfolders.TempDir(t)
 	path := filepath.Join(dir, "decisions.json")
 	p, err := LoadDecisionPolicy(path, []string{decisionAction})
 	if err != nil {

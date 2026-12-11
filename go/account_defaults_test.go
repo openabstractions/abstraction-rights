@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"testing"
@@ -48,11 +49,11 @@ func defaultsPolicy(t *testing.T, path string, script wire.Subject) *DecisionPol
 }
 
 func scriptHost(t *testing.T) wire.Subject {
-	return wire.Subject{Account: subject(t).Account, Program: filepath.Join(t.TempDir(), "python.exe")}
+	return wire.Subject{Account: subject(t).Account, Program: filepath.Join(personfolders.TempDir(t), "python.exe")}
 }
 
 func TestDefaultCheckedSettlementUnavailableRetainsCommittedSwitch(t *testing.T) {
-	p := defaultsPolicy(t, filepath.Join(t.TempDir(), "decisions.json"), scriptHost(t))
+	p := defaultsPolicy(t, filepath.Join(personfolders.TempDir(t), "decisions.json"), scriptHost(t))
 	s := subject(t)
 	revision, _, err := p.DefaultsSnapshot(t.Context())
 	if err != nil {
@@ -92,7 +93,7 @@ func decide(t *testing.T, p *DecisionPolicy, s wire.Subject, action, resource st
 // its own, on its exact resource or every resource; other resources, other
 // accounts and a script host get nothing.
 func TestAccountDefaultsPermitAProgramWithoutRules(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "decisions.json")
+	path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 	script := scriptHost(t)
 	p := defaultsPolicy(t, path, script)
 	s := subject(t)
@@ -132,7 +133,7 @@ func TestAccountDefaultsPermitAProgramWithoutRules(t *testing.T) {
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("a default wrote the policy file", err)
 	}
-	unconfigured, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), defaultSeed)
+	unconfigured, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "decisions.json"), defaultSeed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,9 +146,9 @@ func TestAccountDefaultsPermitAProgramWithoutRules(t *testing.T) {
 // refuses that program alone, a permit permits, and removing the rule returns
 // it to the default. An expired rule counts as none.
 func TestAccountDefaultsYieldToTheProgramsOwnRule(t *testing.T) {
-	p := defaultsPolicy(t, filepath.Join(t.TempDir(), "decisions.json"), scriptHost(t))
+	p := defaultsPolicy(t, filepath.Join(personfolders.TempDir(t), "decisions.json"), scriptHost(t))
 	s := subject(t)
-	other := wire.Subject{Account: s.Account, Program: filepath.Join(t.TempDir(), "other.exe")}
+	other := wire.Subject{Account: s.Account, Program: filepath.Join(personfolders.TempDir(t), "other.exe")}
 	if err := p.Set(s, ActionJobSubmit, ResourceDownloadJobs, false); err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +166,7 @@ func TestAccountDefaultsYieldToTheProgramsOwnRule(t *testing.T) {
 	}
 	// A per-app permit on a script host permits: the exclusion covers defaults only.
 	script := scriptHost(t)
-	p = defaultsPolicy(t, filepath.Join(t.TempDir(), "decisions.json"), script)
+	p = defaultsPolicy(t, filepath.Join(personfolders.TempDir(t), "decisions.json"), script)
 	if err := p.Set(script, ActionQuestionAsk, ResourceAccount, true); err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +199,7 @@ func TestAccountDefaultsYieldToTheProgramsOwnRule(t *testing.T) {
 // conditional, record their setter, and change the revision; a switch already
 // in the requested state writes nothing.
 func TestAccountDefaultSwitches(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "decisions.json")
+	path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 	script := scriptHost(t)
 	p := defaultsPolicy(t, path, script)
 	s := subject(t)
@@ -258,7 +259,7 @@ func TestAccountDefaultSwitches(t *testing.T) {
 
 // RIGHTS-R8, RIGHTS-R22: an outage is unavailable before any default.
 func TestAccountDefaultsNeverPermitDuringAnOutage(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "decisions.json")
+	path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 	p := defaultsPolicy(t, path, scriptHost(t))
 	p.StateRequired = true
 	if got := decide(t, p, subject(t), ActionJobSubmit, ResourceDownloadJobs); got != wire.DecisionOutcomeUnavailable {
@@ -285,7 +286,7 @@ func TestDefaultSwitchesRequireTheCurrentProfile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		path := filepath.Join(t.TempDir(), "decisions.json")
+		path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -298,7 +299,7 @@ func TestDefaultSwitchesRequireTheCurrentProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "decisions.json")
+	path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +310,7 @@ func TestDefaultSwitchesRequireTheCurrentProfile(t *testing.T) {
 
 // ConfigureDefaults refuses a malformed table.
 func TestConfigureDefaultsRefusesMalformedDefaults(t *testing.T) {
-	p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), defaultSeed)
+	p, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "decisions.json"), defaultSeed)
 	if err != nil {
 		t.Fatal(err)
 	}

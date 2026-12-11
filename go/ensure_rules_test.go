@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"slices"
@@ -51,13 +52,13 @@ func TestEnsureRulesExactKeepsSavedRowsAndReceipts(t *testing.T) {
 		{name: "existing permit and receipt", row: "path", permit: true, receipt: true, done: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "decisions.json")
+			path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 			p, err := LoadDecisionPolicy(path, []string{read, activate})
 			if err != nil {
 				t.Fatal(err)
 			}
 			actor := subject(t)
-			dir := t.TempDir()
+			dir := personfolders.TempDir(t)
 			panel := wire.Subject{Account: actor.Account, Program: filepath.Join(dir, "panel.exe")}
 			publisher := wire.Subject{Account: actor.Account, Program: testPublisher}
 			before := decisionFile{
@@ -494,7 +495,7 @@ func TestEnsureRulesExactUsesThePolicyAfterPreparation(t *testing.T) {
 // existing rule (the person's deny included), and leaves out and names a rule
 // it cannot write while writing the others.
 func TestEnsureRulesWritesMissingRulesInOneEdit(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "policy.json")
+	path := filepath.Join(personfolders.TempDir(t), "policy.json")
 	p, err := LoadDecisionPolicy(path, []string{decisionAction})
 	if err != nil {
 		t.Fatal(err)
@@ -558,7 +559,7 @@ func TestEnsureRulesNeverRenewsExpiredRulesInAMixedBatch(t *testing.T) {
 
 func ensureMixedExpiredRules(t *testing.T, withExcept, missingFirst bool) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "policy.json")
+	path := filepath.Join(personfolders.TempDir(t), "policy.json")
 	p, err := LoadDecisionPolicy(path, []string{decisionAction})
 	if err != nil {
 		t.Fatal(err)
@@ -566,7 +567,7 @@ func ensureMixedExpiredRules(t *testing.T, withExcept, missingFirst bool) {
 	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	p.Clock = func() time.Time { return now }
 	by := subject(t)
-	publisherPath := wire.Subject{Account: by.Account, Program: filepath.Join(t.TempDir(), "Chat", "Chat.exe")}
+	publisherPath := wire.Subject{Account: by.Account, Program: filepath.Join(personfolders.TempDir(t), "Chat", "Chat.exe")}
 	publisher := wire.Subject{Account: by.Account, Program: testPublisher}
 	if err := p.change(func(data []byte) ([]byte, error) {
 		f, err := p.decodeDecision(data)
@@ -684,7 +685,7 @@ func ensureMixedExpiredRules(t *testing.T, withExcept, missingFirst bool) {
 // written once for an installation or a declaration never carry it, though
 // it no longer expires.
 func TestEnsureRulesNeverWritesTheAnsweringRight(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "policy.json")
+	path := filepath.Join(personfolders.TempDir(t), "policy.json")
 	p, err := LoadDecisionPolicy(path, []string{decisionAction, MetaAnswerAction})
 	if err != nil {
 		t.Fatal(err)

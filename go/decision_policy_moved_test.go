@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +18,7 @@ import (
 // would leave it.
 func otherDecisionState(t *testing.T, s wire.Subject) []byte {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "other.json")
+	path := filepath.Join(personfolders.TempDir(t), "other.json")
 	q, err := LoadDecisionPolicy(path, []string{decisionAction})
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +49,7 @@ func TestDecisionEditRefusesAFileWrittenOutsideTheLock(t *testing.T) {
 	remote := remoteTestSubject(native.Account, "a")
 	for _, edit := range []string{"rule", "action", "remote"} {
 		t.Run(edit, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "decisions.json")
+			path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 			p, err := LoadDecisionPolicy(path, []string{decisionAction})
 			if err != nil {
 				t.Fatal(err)

@@ -36,7 +36,7 @@ func TestPublisherSubjectIsAStoredNameAndNeverAnAuthority(t *testing.T) {
 }
 
 func TestPublisherRulesSetDecideAndRefuseMetaRules(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "decisions.json")
+	path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 	p, err := LoadDecisionPolicy(path, []string{decisionAction, MetaAnswerAction})
 	if err != nil {
 		t.Fatal(err)
@@ -58,9 +58,9 @@ func TestPublisherRulesSetDecideAndRefuseMetaRules(t *testing.T) {
 }
 
 func TestConvertPathRulesKeepsTheLatestAnswerAndMetaRules(t *testing.T) {
-	path := wire.Subject{Account: "a", Program: filepath.Join(t.TempDir(), "Chat.exe")}
+	path := wire.Subject{Account: "a", Program: filepath.Join(personfolders.TempDir(t), "Chat.exe")}
 	pub := wire.Subject{Account: "a", Program: testPublisher}
-	other := wire.Subject{Account: "a", Program: filepath.Join(t.TempDir(), "Other.exe")}
+	other := wire.Subject{Account: "a", Program: filepath.Join(personfolders.TempDir(t), "Other.exe")}
 	f := decisionFile{Rules: []decisionRule{
 		{Subject: path, Action: "x/use", Resource: "chat", Permit: true, SetAt: "2026-11-20T00:00:00.000Z"},
 		{Subject: pub, Action: "x/use", Resource: "chat", Permit: false, SetAt: "2026-11-01T00:00:00.000Z"},
@@ -108,7 +108,7 @@ func writeAuditEntries(t *testing.T, log *FileAuditLog, n int) {
 }
 
 func TestAuditEntriesChainAndTamperingIsDetected(t *testing.T) {
-	dir := t.TempDir()
+	dir := personfolders.TempDir(t)
 	path := filepath.Join(dir, "decisions.json")
 	p, err := LoadDecisionPolicy(path, []string{decisionAction})
 	if err != nil {
@@ -199,7 +199,7 @@ func TestAuditEntriesChainAndTamperingIsDetected(t *testing.T) {
 }
 
 func TestInstallRootKeepsUpdatesAndRefusesSharedFolders(t *testing.T) {
-	base := t.TempDir()
+	base := personfolders.TempDir(t)
 	if err := personfolders.Under(base, t.Setenv); err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestInstallRootKeepsUpdatesAndRefusesSharedFolders(t *testing.T) {
 
 func TestBindingsAreValidatedAndBounded(t *testing.T) {
 	var f decisionFile
-	path := wire.Subject{Account: "a", Program: filepath.Join(t.TempDir(), "App", "app.exe")}
+	path := wire.Subject{Account: "a", Program: filepath.Join(personfolders.TempDir(t), "App", "app.exe")}
 	if !bindPublisher(&f, path, testPublisher, "2026-11-23T00:00:00.000Z") || bindPublisher(&f, path, testPublisher, "2026-11-23T00:00:01.000Z") {
 		t.Fatal("a binding is recorded once")
 	}
@@ -251,7 +251,7 @@ func TestBindingsAreValidatedAndBounded(t *testing.T) {
 }
 
 func TestAuditSegmentsKeepTheChain(t *testing.T) {
-	dir := t.TempDir()
+	dir := personfolders.TempDir(t)
 	log := &FileAuditLog{Path: filepath.Join(dir, "decisions.audit.jsonl")}
 	big := AuditChange{Cause: AuditCauseEdit, Kind: "rule", Change: "added", After: []byte(`"` + strings.Repeat("x", 200<<10) + `"`)}
 	var head *AuditHead
@@ -280,7 +280,7 @@ func TestAuditSegmentsKeepTheChain(t *testing.T) {
 }
 
 func TestDroppedAuditSegmentsTakeTheirLocks(t *testing.T) {
-	dir := t.TempDir()
+	dir := personfolders.TempDir(t)
 	log := &FileAuditLog{Path: filepath.Join(dir, "decisions.audit.jsonl")}
 	for seq := 1; seq <= MaxAuditSegmentsKept+2; seq++ {
 		if err := log.close([]byte(fmt.Sprintf("{\"seq\":%d}\n", seq))); err != nil {
@@ -308,7 +308,7 @@ func TestDroppedAuditSegmentsTakeTheirLocks(t *testing.T) {
 
 func TestPublisherMemoryNeedsTheSameFile(t *testing.T) {
 	var m publisherMemory
-	s := wire.Subject{Account: "a", Program: filepath.Join(t.TempDir(), "Chat.exe")}
+	s := wire.Subject{Account: "a", Program: filepath.Join(personfolders.TempDir(t), "Chat.exe")}
 	stamp := "one"
 	read := func(string) string { return stamp }
 	m.remember(s, testPublisher, "one")

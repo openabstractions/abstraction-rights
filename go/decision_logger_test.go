@@ -3,6 +3,7 @@ package rights
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -12,7 +13,7 @@ import (
 )
 
 func TestDecisionReadFailureLogsOneStageAndPreservesRefusal(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "decisions.json")
+	path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 	p, err := LoadDecisionPolicy(path, []string{decisionAction})
 	if err != nil {
 		t.Fatal(err)

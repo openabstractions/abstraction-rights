@@ -1,6 +1,7 @@
 package rights
 
 import (
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"path/filepath"
 	"testing"
 	"time"
@@ -15,7 +16,7 @@ import (
 // INF-A6). A refused edit commits nothing and calls nothing; a removed
 // function is called no more while the others still are.
 func TestEveryCommittedChangeCallsOnChange(t *testing.T) {
-	dir := t.TempDir()
+	dir := personfolders.TempDir(t)
 	policy, err := LoadDecisionPolicy(filepath.Join(dir, "decisions.json"), []string{AwakeAction})
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +61,7 @@ func TestEveryCommittedChangeCallsOnChange(t *testing.T) {
 // its own timer, so an owner needs no clock of its own. The rule decides as
 // expired when the report arrives.
 func TestARuleExpiryCallsEveryOnChangeAtItsExpiry(t *testing.T) {
-	policy, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), []string{decisionAction})
+	policy, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "decisions.json"), []string{decisionAction})
 	if err != nil {
 		t.Fatal(err)
 	}

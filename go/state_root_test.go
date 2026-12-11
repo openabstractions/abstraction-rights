@@ -2,6 +2,7 @@ package rights
 
 import (
 	"errors"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"testing"
 
@@ -13,13 +14,13 @@ import (
 // lands in the working folder or the temporary directory (storage STO-L3,
 // the 0.8.0 plan's paths M8).
 func TestStartRefusesWithoutAnAbsoluteStateRoot(t *testing.T) {
-	if err := listen.CanEver(endpoint(t, t.TempDir(), "rights"), listen.Program); err != nil {
+	if err := listen.CanEver(endpoint(t, personfolders.TempDir(t), "rights"), listen.Program); err != nil {
 		t.Skip(err)
 	}
-	work := t.TempDir()
+	work := personfolders.TempDir(t)
 	t.Chdir(work)
 	for _, state := range []string{"", "state"} {
-		s, err := Start(endpoint(t, t.TempDir(), "rights"), state, &person{})
+		s, err := Start(endpoint(t, personfolders.TempDir(t), "rights"), state, &person{})
 		if err == nil {
 			s.Close()
 			t.Fatalf("Start with state %q started", state)

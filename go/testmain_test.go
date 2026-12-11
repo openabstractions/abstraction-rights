@@ -16,7 +16,7 @@ import (
 //
 // The temporary folder takes its canonical program spelling first
 // (identity.CanonicalProgramPath; /private/var on macOS), so a program a test
-// places under t.TempDir() is spelled as the policy stores it.
+// places under personfolders.TempDir(t) is spelled as the policy stores it.
 func TestMain(m *testing.M) {
 	if ran, code := publisherChildMain(); ran {
 		os.Exit(code)

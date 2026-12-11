@@ -3,6 +3,7 @@ package rights
 import (
 	"context"
 	"fmt"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -76,7 +77,7 @@ func TestElevatedCallersDefault(t *testing.T) {
 	peer, s := boundTestPeer(t)
 	elevated := true
 	classify := func(*identity.Peer) bool { return elevated }
-	path := filepath.Join(t.TempDir(), "decisions.json")
+	path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 	p, err := LoadDecisionPolicy(path, defaultSeed)
 	if err != nil {
 		t.Fatal(err)
@@ -105,7 +106,7 @@ func TestElevatedCallersDefault(t *testing.T) {
 	if got := p.DecideContext(t.Context(), s, decisionAction, "anything").Outcome; got != wire.DecisionOutcomeNotGranted {
 		t.Fatal("a decision without the bound peer was permitted", got)
 	}
-	other := wire.Subject{Account: s.Account, Program: filepath.Join(t.TempDir(), "other.exe")}
+	other := wire.Subject{Account: s.Account, Program: filepath.Join(personfolders.TempDir(t), "other.exe")}
 	if got := p.DecideContext(bound, other, decisionAction, "anything").Outcome; got != wire.DecisionOutcomeNotGranted {
 		t.Fatal("the peer's elevation reached another program", got)
 	}
@@ -142,7 +143,7 @@ func TestElevatedCallersDefault(t *testing.T) {
 // with no rule, and a typed Block still denies.
 func TestElevatedCallersDefaultTyped(t *testing.T) {
 	peer, s := boundTestPeer(t)
-	p, err := LoadDecisionPolicyWithDefinitions(filepath.Join(t.TempDir(), "decisions.json"), []string{selectorUse, selectorCreate, selectorManage}, testSelectorCatalog(t, true))
+	p, err := LoadDecisionPolicyWithDefinitions(filepath.Join(personfolders.TempDir(t), "decisions.json"), []string{selectorUse, selectorCreate, selectorManage}, testSelectorCatalog(t, true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +173,7 @@ func TestElevatedCallersDefaultTyped(t *testing.T) {
 // An every-action default must name no action and cover every resource; one
 // that names an action, or a resource, is refused.
 func TestEveryActionDefaultShape(t *testing.T) {
-	p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), defaultSeed)
+	p, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "decisions.json"), defaultSeed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +199,7 @@ func TestElevatedCallersDefaultLeavesScriptHostModelUseToThePerson(t *testing.T)
 	classify := func(*identity.Peer) bool { return true }
 	bound := WithBoundPeer(t.Context(), peer)
 	for _, scripted := range []bool{true, false} {
-		p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), defaultSeed)
+		p, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "decisions.json"), defaultSeed)
 		if err != nil {
 			t.Fatal(err)
 		}

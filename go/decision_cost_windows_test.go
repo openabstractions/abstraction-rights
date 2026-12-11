@@ -4,6 +4,7 @@ package rights
 
 import (
 	"encoding/json"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -220,7 +221,7 @@ func TestAStoredShareRuleNeverSlowsADecision(t *testing.T) {
 // when both exist: a deny for App.exe in a case-sensitive folder does not
 // decide app.exe beside it, and still decides App.exe.
 func TestADenyInACaseSensitiveFolderKeepsToItsOwnFile(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "case-sensitive")
+	dir := filepath.Join(personfolders.TempDir(t), "case-sensitive")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +250,7 @@ func TestADenyInACaseSensitiveFolderKeepsToItsOwnFile(t *testing.T) {
 // caller reaching it through a junction once that reuse ends, and at once
 // after any edit changes the revision.
 func TestAStoredProgramInstalledLaterIsSeenByFileIdentity(t *testing.T) {
-	dir := t.TempDir()
+	dir := personfolders.TempDir(t)
 	folder := filepath.Join(dir, "later")
 	program := filepath.Join(folder, "app.exe")
 	expectedProgram := identity.NormalizeSubjectProgram(program)

@@ -3,6 +3,7 @@ package rights
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,7 +20,7 @@ import (
 
 func TestDeferredChangeJoinsAdmittedSaveAndSharesOneReport(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), []string{decisionAction})
+		p, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "decisions.json"), []string{decisionAction})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -102,7 +103,7 @@ func TestDeferredChangeJoinsAdmittedSaveAndSharesOneReport(t *testing.T) {
 }
 
 func TestDeferredChangeReportsUnclearSaveAfterCancellationAndUnlock(t *testing.T) {
-	p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), []string{decisionAction})
+	p, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "decisions.json"), []string{decisionAction})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +154,7 @@ func TestDeferredChangeKeepsAdmittedSaveAndReportThroughClose(t *testing.T) {
 		saveErr error
 	}{{name: "written"}, {name: "unclear", saveErr: unclear}} {
 		t.Run(test.name, func(t *testing.T) {
-			p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), []string{decisionAction})
+			p, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "decisions.json"), []string{decisionAction})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -300,7 +301,7 @@ func TestDeferredDecisionsRefuseBeforePublisherChecksAndSave(t *testing.T) {
 }
 
 func TestDeferredPreparationReusesFactsAndKeepsCallerCancellation(t *testing.T) {
-	p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), []string{decisionAction})
+	p, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "decisions.json"), []string{decisionAction})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,11 +346,11 @@ func TestDeferredPreparationReusesFactsAndKeepsCallerCancellation(t *testing.T) 
 }
 
 func TestDeferredChangeDoesNotDelayOtherPolicyOrLaterEdits(t *testing.T) {
-	p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), []string{decisionAction})
+	p, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "decisions.json"), []string{decisionAction})
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), []string{decisionAction})
+	other, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "decisions.json"), []string{decisionAction})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -516,7 +517,7 @@ func TestDeferredUnsavedUsesReplacementEvidence(t *testing.T) {
 		{name: "replacement missing its result", err: unknown, replaced: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), []string{decisionAction})
+			p, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "decisions.json"), []string{decisionAction})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -557,7 +558,7 @@ func TestDeferredUnsavedKeepsProofLostAcrossSaves(t *testing.T) {
 			name = "write first"
 		}
 		t.Run(name, func(t *testing.T) {
-			p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), []string{decisionAction})
+			p, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "decisions.json"), []string{decisionAction})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -584,7 +585,7 @@ func TestDeferredUnsavedKeepsProofLostAcrossSaves(t *testing.T) {
 }
 
 func TestDeferredUnsavedAfterNoChangeAndRefusal(t *testing.T) {
-	p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), []string{decisionAction})
+	p, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "decisions.json"), []string{decisionAction})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -623,7 +624,7 @@ func TestDeferredUnsavedAfterNoChangeAndRefusal(t *testing.T) {
 func TestDeferredUnsavedRefusesPanicBeforeCompletion(t *testing.T) {
 	for _, phase := range []string{"save", "report"} {
 		t.Run(phase, func(t *testing.T) {
-			p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), []string{decisionAction})
+			p, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "decisions.json"), []string{decisionAction})
 			if err != nil {
 				t.Fatal(err)
 			}

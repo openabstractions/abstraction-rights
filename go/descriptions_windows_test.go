@@ -4,6 +4,7 @@ package rights
 
 import (
 	"encoding/json"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -14,7 +15,7 @@ import (
 
 func TestLegacyCompletedAnswerSurvivesLoadSubjectCanonicalization(t *testing.T) {
 	long, short, recreate := laterProgram(t)
-	path := filepath.Join(t.TempDir(), "policy.json")
+	path := filepath.Join(personfolders.TempDir(t), "policy.json")
 	f := decisionFile{Profile: completedAnswerDecisionProfile, Rules: []decisionRule{storedRule(t, short, "content", false, time.Now())}, AppliedOperatorAnswers: []string{strings.Repeat("c", 32)}}
 	data, _ := json.Marshal(f)
 	if err := os.WriteFile(path, data, 0600); err != nil {

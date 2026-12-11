@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"sync"
@@ -11,7 +12,7 @@ import (
 )
 
 func TestOperatorPolicyConcurrentRevisionAndReconciliation(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "policy.json")
+	path := filepath.Join(personfolders.TempDir(t), "policy.json")
 	p, err := LoadDecisionPolicy(path, []string{decisionAction})
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +90,7 @@ func TestOperatorPolicyConcurrentRevisionAndReconciliation(t *testing.T) {
 	}
 }
 func TestOperatorPolicyRejectsMalformedAndUnavailableWithoutWriting(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "policy.json")
+	path := filepath.Join(personfolders.TempDir(t), "policy.json")
 	p, err := LoadDecisionPolicy(path, []string{decisionAction})
 	if err != nil {
 		t.Fatal(err)

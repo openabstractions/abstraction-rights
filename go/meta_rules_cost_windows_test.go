@@ -4,6 +4,7 @@ package rights
 
 import (
 	"encoding/json"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,7 +19,7 @@ import (
 // check every class-scoped answer makes, does a decision's work alone
 // (decisionWork), which keeps it under a millisecond, as a decision is.
 func TestMetaRuleDecisionCostAmongHundredRules(t *testing.T) {
-	dir := t.TempDir()
+	dir := personfolders.TempDir(t)
 	holder := wire.Subject{Account: "test-account", Program: filepath.Join(dir, "opencode.exe")}
 	if err := os.WriteFile(holder.Program, []byte("holder"), 0o755); err != nil {
 		t.Fatal(err)

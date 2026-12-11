@@ -3,6 +3,7 @@ package rights
 import (
 	"bytes"
 	"context"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -16,7 +17,7 @@ func TestBoxOwnDecisionNeedsProofAndTheExactOwnRow(t *testing.T) {
 	const boxOwnResource = "app:opencode"
 	const otherAction = "abstraction.facade/application.message_send"
 	type boundProof struct{}
-	p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "rights.json"), []string{boxOwnAction, otherAction})
+	p, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "rights.json"), []string{boxOwnAction, otherAction})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +87,7 @@ func TestBoxOwnDecisionNeedsProofAndTheExactOwnRow(t *testing.T) {
 // app's own callback: an unlisted app's boxes reach nothing, and an invalid
 // or repeated app name configures nothing (RULING-2026-12-05-batch-2 7(c)).
 func TestBoxOwnDecisionFollowsTheConfiguredApps(t *testing.T) {
-	p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "rights.json"), []string{boxOwnAction})
+	p, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "rights.json"), []string{boxOwnAction})
 	if err != nil {
 		t.Fatal(err)
 	}

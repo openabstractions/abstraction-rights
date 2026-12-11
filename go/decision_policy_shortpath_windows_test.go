@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,7 +44,7 @@ func shortAlias(t *testing.T, path string) (string, bool) {
 func TestEnsureRulesExactRefusesStateWhoseDecodingChangesAStoredRow(t *testing.T) {
 	p := removalTestPolicy(t)
 	panel := subject(t)
-	dir := filepath.Join(t.TempDir(), "rule program")
+	dir := filepath.Join(personfolders.TempDir(t), "rule program")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +82,7 @@ func TestEnsureRulesExactRefusesStateWhoseDecodingChangesAStoredRow(t *testing.T
 func TestPermitRetirementKeepsBlockWhenShortAndLongNamesMerge(t *testing.T) {
 	p := removalTestPolicy(t)
 	panel := subject(t)
-	dir := filepath.Join(t.TempDir(), "rule program")
+	dir := filepath.Join(personfolders.TempDir(t), "rule program")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +144,7 @@ func TestPermitRetirementKeepsBlockWhenShortAndLongNamesMerge(t *testing.T) {
 // CANONICAL-PATHS-2026-09-22.md).
 func TestDecisionPolicyMatchesShortAndLongProgramSpellings(t *testing.T) {
 	const account = "test-account"
-	spaced := filepath.Join(t.TempDir(), "rule program")
+	spaced := filepath.Join(personfolders.TempDir(t), "rule program")
 	if err := os.Mkdir(spaced, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -155,14 +156,14 @@ func TestDecisionPolicyMatchesShortAndLongProgramSpellings(t *testing.T) {
 	if !ok {
 		t.Skip("filesystem has no distinct DOS alias for this file")
 	}
-	lookalike := filepath.Join(t.TempDir(), "subject.exe")
+	lookalike := filepath.Join(personfolders.TempDir(t), "subject.exe")
 	if err := os.WriteFile(lookalike, []byte("lookalike"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
 	newPolicy := func(t *testing.T) *DecisionPolicy {
 		t.Helper()
-		p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), []string{decisionAction})
+		p, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "decisions.json"), []string{decisionAction})
 		if err != nil {
 			t.Fatal(err)
 		}

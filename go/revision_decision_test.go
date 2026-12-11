@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"math"
 	"os"
 	"path/filepath"
@@ -74,7 +75,7 @@ func TestRemoveRemoteSubjectCommitOrderAndCancellation(t *testing.T) {
 }
 
 func TestRevisionFenceOrderRestorationRestart(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "decisions.json")
+	path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 	p, e := LoadDecisionPolicy(path, []string{"test/read"})
 	if e != nil {
 		t.Fatal(e)
@@ -170,7 +171,7 @@ func TestRevisionFenceOrderRestorationRestart(t *testing.T) {
 func TestRevisionLegacyMigrationAndConfiguration(t *testing.T) {
 	for v := 2; v <= 7; v++ {
 		t.Run(fmt.Sprint(v), func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "state")
+			path := filepath.Join(personfolders.TempDir(t), "state")
 			f := decisionFile{Profile: fmt.Sprintf("rights-decisions@%d", v)}
 			data, _ := json.Marshal(f)
 			if e := os.WriteFile(path, data, 0600); e != nil {
@@ -205,7 +206,7 @@ func TestRevisionLegacyMigrationAndConfiguration(t *testing.T) {
 }
 
 func TestRevisionCASRetryErrorsAndExpiry(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state")
+	path := filepath.Join(personfolders.TempDir(t), "state")
 	p, e := LoadDecisionPolicy(path, []string{decisionAction})
 	if e != nil {
 		t.Fatal(e)
@@ -275,7 +276,7 @@ func TestRevisionCASRetryErrorsAndExpiry(t *testing.T) {
 }
 
 func TestRevisionMinimumTenRefusesRollbackFive(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state")
+	path := filepath.Join(personfolders.TempDir(t), "state")
 	p, e := LoadDecisionPolicy(path, []string{"test/read"})
 	if e != nil {
 		t.Fatal(e)
@@ -332,7 +333,7 @@ func TestRevisionOrderParserAndOverflow(t *testing.T) {
 			t.Fatal(s)
 		}
 	}
-	p, e := LoadDecisionPolicy(filepath.Join(t.TempDir(), "state"), []string{"test/read"})
+	p, e := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "state"), []string{"test/read"})
 	if e != nil {
 		t.Fatal(e)
 	}

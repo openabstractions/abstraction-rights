@@ -1,6 +1,7 @@
 package rights
 
 import (
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,7 +14,7 @@ import (
 // the target.
 func TestEnsureRulesFromWritesOnlyWhileSourceHolds(t *testing.T) {
 	const read = "example.service/read"
-	p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), []string{read})
+	p, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "decisions.json"), []string{read})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -21,7 +22,7 @@ func TestEnsureRulesFromWritesOnlyWhileSourceHolds(t *testing.T) {
 	if err := p.ConfigureDefaults(actor.Account, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := personfolders.TempDir(t)
 	at := func(name string) wire.Subject {
 		return wire.Subject{Account: actor.Account, Program: filepath.Join(dir, name)}
 	}

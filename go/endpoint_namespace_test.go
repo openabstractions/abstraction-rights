@@ -3,6 +3,7 @@ package rights
 import (
 	"errors"
 	"github.com/openabstractions/abstraction-facade/go-core/bootstrap"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 
 	"os"
 	"runtime"
@@ -13,7 +14,7 @@ func TestLegacyDefaultRefusesBeforeNamespaceIO(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix namespace failure")
 	}
-	dir := t.TempDir()
+	dir := personfolders.TempDir(t)
 	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +34,7 @@ func TestLegacyDefaultRefusesBeforeNamespaceIO(t *testing.T) {
 
 func TestLegacyDefaultRefusesInstalledNamespace(t *testing.T) {
 	if runtime.GOOS != "windows" {
-		dir := t.TempDir()
+		dir := personfolders.TempDir(t)
 		if err := os.Chmod(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}

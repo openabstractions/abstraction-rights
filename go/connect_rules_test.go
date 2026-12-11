@@ -2,6 +2,7 @@ package rights
 
 import (
 	"encoding/json"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,7 +13,7 @@ import (
 func TestConnectRulesRespectSwitchesAndUndoOwnership(t *testing.T) {
 	s := scriptHost(t)
 	panel := subject(t)
-	p := defaultsPolicy(t, filepath.Join(t.TempDir(), "decisions.json"), s)
+	p := defaultsPolicy(t, filepath.Join(personfolders.TempDir(t), "decisions.json"), s)
 	admit := func() error { return nil }
 	revision, _, err := p.DefaultsSnapshot(t.Context())
 	if err != nil {
@@ -56,7 +57,7 @@ func TestConnectRulesRespectSwitchesAndUndoOwnership(t *testing.T) {
 func TestConnectUndoRemovesOnlyItsUnchangedRules(t *testing.T) {
 	s := scriptHost(t)
 	panel := subject(t)
-	p := defaultsPolicy(t, filepath.Join(t.TempDir(), "decisions.json"), s)
+	p := defaultsPolicy(t, filepath.Join(personfolders.TempDir(t), "decisions.json"), s)
 	admit := func() error { return nil }
 	id := strings.Repeat("b", 48)
 	job := wire.PolicyRule{Subject: s, Action: ActionJobSubmit, Resource: ResourceDownloadJobs, Permit: true}
@@ -89,7 +90,7 @@ func TestConnectUndoRemovesOnlyItsUnchangedRules(t *testing.T) {
 func TestConnectRefusesTwoImagesForOneProgram(t *testing.T) {
 	s := scriptHost(t)
 	panel := subject(t)
-	p := defaultsPolicy(t, filepath.Join(t.TempDir(), "decisions.json"), s)
+	p := defaultsPolicy(t, filepath.Join(personfolders.TempDir(t), "decisions.json"), s)
 	admit := func() error { return nil }
 	id := strings.Repeat("d", 48)
 	notify := wire.PolicyRule{Subject: s, Action: testNotifyAction, Resource: ResourceAccount, Permit: true}
@@ -112,7 +113,7 @@ func TestSelectorBatchUndoUsesExactConnectKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := LoadDecisionPolicyWithDefinitions(filepath.Join(t.TempDir(), "decisions.json"), defaultSeed, definitions)
+	p, err := LoadDecisionPolicyWithDefinitions(filepath.Join(personfolders.TempDir(t), "decisions.json"), defaultSeed, definitions)
 	if err != nil {
 		t.Fatal(err)
 	}

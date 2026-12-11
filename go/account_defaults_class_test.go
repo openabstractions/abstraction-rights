@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"testing"
@@ -21,9 +22,9 @@ const testMessageAction = "example.facade/application.message"
 // the program's own rule still decides first; an existing default without Off
 // or Covers keeps its revision and behaviour.
 func TestAccountDefaultOffClass(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "decisions.json")
+	path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 	s := subject(t)
-	agent := wire.Subject{Account: s.Account, Program: filepath.Join(t.TempDir(), "agent.exe")}
+	agent := wire.Subject{Account: s.Account, Program: filepath.Join(personfolders.TempDir(t), "agent.exe")}
 	covers := func(_ context.Context, subject wire.Subject, resource string) bool {
 		return identity.SameSubjectProgram(subject.Program, agent.Program) && resource == "app:peer"
 	}
@@ -112,7 +113,7 @@ func TestAccountDefaultOffClass(t *testing.T) {
 // An existing default with neither Off nor Covers keeps the configuration
 // digest it had before the two fields existed.
 func TestAccountDefaultDigestUnchangedWithoutOffOrCovers(t *testing.T) {
-	p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), defaultSeed)
+	p, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "decisions.json"), defaultSeed)
 	if err != nil {
 		t.Fatal(err)
 	}

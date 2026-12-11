@@ -5,6 +5,7 @@ package rights
 import (
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,7 +40,7 @@ func storedRule(t *testing.T, program, resource string, permit bool, at time.Tim
 // created again, which recreate does.
 func laterProgram(t *testing.T) (long, short string, recreate func()) {
 	t.Helper()
-	folder := filepath.Join(t.TempDir(), "later folder")
+	folder := filepath.Join(personfolders.TempDir(t), "later folder")
 	long = filepath.Join(folder, "subject.exe")
 	recreate = func() {
 		if err := os.MkdirAll(folder, 0o755); err != nil {
@@ -66,7 +67,7 @@ func laterProgram(t *testing.T) (long, short string, recreate func()) {
 // A new rule under such a spelling is refused.
 func TestDenyStoredUnderAShortSpellingSurvivesItsFileAppearing(t *testing.T) {
 	long, short, recreate := laterProgram(t)
-	path := filepath.Join(t.TempDir(), "decisions.json")
+	path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 	writeDecisionState(t, path, storedRule(t, short, "content", false, time.Now()))
 	p, err := LoadDecisionPolicy(path, []string{decisionAction})
 	if err != nil {
@@ -118,7 +119,7 @@ func TestDenyStoredUnderAShortSpellingSurvivesItsFileAppearing(t *testing.T) {
 // Two stored rules that name one target once their spellings are canonical
 // merge into one, and the deny wins, whichever spelling held it.
 func TestCanonicalSpellingCollisionKeepsTheDeny(t *testing.T) {
-	folder := filepath.Join(t.TempDir(), "rule program")
+	folder := filepath.Join(personfolders.TempDir(t), "rule program")
 	if err := os.Mkdir(folder, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +144,7 @@ func TestCanonicalSpellingCollisionKeepsTheDeny(t *testing.T) {
 		{"deny-newer", short, long, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "decisions.json")
+			path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 			denyAt, permitAt := now, now.Add(time.Minute)
 			if !c.permitIsNewer {
 				denyAt, permitAt = permitAt, denyAt
@@ -178,10 +179,10 @@ func TestCanonicalSpellingCollisionKeepsTheDeny(t *testing.T) {
 // later created, reads denied once the file appears, without a restart, and
 // installation finds it; a permit stored under a third spelling loses to it.
 func TestDenyWrittenInAnotherCaseDecidesTheProgram(t *testing.T) {
-	base := t.TempDir()
+	base := personfolders.TempDir(t)
 	typed := filepath.Join(base, "LATER FOLDER", "SUBJECT.EXE")
 	created := filepath.Join(base, "later folder", "Subject.exe")
-	path := filepath.Join(t.TempDir(), "decisions.json")
+	path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 	p, err := LoadDecisionPolicy(path, []string{decisionAction})
 	if err != nil {
 		t.Fatal(err)
@@ -221,7 +222,7 @@ func TestDenyWrittenInAnotherCaseDecidesTheProgram(t *testing.T) {
 
 	// A deny and a permit stored under spellings that differ only in case
 	// merge at load, and the deny wins.
-	collided := filepath.Join(t.TempDir(), "decisions.json")
+	collided := filepath.Join(personfolders.TempDir(t), "decisions.json")
 	writeDecisionState(t, collided, storedRule(t, typed, "content", false, time.Now()), storedRule(t, created, "content", true, time.Now().Add(time.Minute)))
 	reader := &DecisionPolicy{path: collided, seed: []string{decisionAction}, native: subject(t)}
 	if d := reader.Decide(proven, decisionAction, "content"); d.Outcome != wire.DecisionOutcomeDenied {

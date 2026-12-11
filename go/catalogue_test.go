@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"slices"
@@ -106,7 +107,7 @@ func TestCatalogueEditOwnsPreparationAndReport(t *testing.T) {
 
 func clocked(t *testing.T, seed ...string) (*DecisionPolicy, string, *time.Time) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "policy.json")
+	path := filepath.Join(personfolders.TempDir(t), "policy.json")
 	p, err := LoadDecisionPolicy(path, seed)
 	if err != nil {
 		t.Fatal(err)

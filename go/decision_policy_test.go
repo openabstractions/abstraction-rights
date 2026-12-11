@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,7 +19,7 @@ import (
 const decisionAction = "abstraction.storage/content.read"
 
 func TestCheckedChangeReportsSettlementFailureAfterCommitAndRunsAllCallbacks(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "decisions.json")
+	path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 	p, err := LoadDecisionPolicy(path, []string{decisionAction})
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +61,7 @@ func subject(t *testing.T) wire.Subject {
 	return wire.Subject{Account: "test-account", Program: identity.CanonicalProgramPath(filepath.Clean(exe))}
 }
 func TestDecisionPolicyPersistenceRevocationAndNoop(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "decisions.json")
+	path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 	p, e := LoadDecisionPolicy(path, []string{decisionAction})
 	if e != nil {
 		t.Fatal(e)
@@ -131,7 +132,7 @@ func TestDecisionPolicyPersistenceRevocationAndNoop(t *testing.T) {
 }
 
 func TestDecisionPolicyResourceSpellingIsExact(t *testing.T) {
-	p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), []string{decisionAction})
+	p, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "decisions.json"), []string{decisionAction})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +160,7 @@ func TestDecisionPolicyCorruptionRefusesAndPreserves(t *testing.T) {
 	s := subject(t)
 	for _, mode := range []string{"duplicate", "conflicting", "oversized", "unknown-profile", "unicode", "nonregular"} {
 		t.Run(mode, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "decisions.json")
+			path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 			p, e := LoadDecisionPolicy(path, []string{decisionAction})
 			if e != nil {
 				t.Fatal(e)
@@ -213,7 +214,7 @@ func TestDecisionPolicyCorruptionRefusesAndPreserves(t *testing.T) {
 	}
 }
 func TestDecisionPolicyCapacityAndBounds(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "decisions.json")
+	path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 	p, e := LoadDecisionPolicy(path, []string{decisionAction})
 	if e != nil {
 		t.Fatal(e)
@@ -249,7 +250,7 @@ func TestDecisionPolicyCapacityAndBounds(t *testing.T) {
 // A packaged caller's subject, msix:<package family>, is stored and decided
 // like a path subject, and a malformed family is refused.
 func TestDecisionPolicyDecidesAPackageFamilySubject(t *testing.T) {
-	p, e := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), []string{decisionAction})
+	p, e := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "decisions.json"), []string{decisionAction})
 	if e != nil {
 		t.Fatal(e)
 	}

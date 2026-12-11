@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"slices"
@@ -213,7 +214,7 @@ func setRemovalSelector(t *testing.T, p *DecisionPolicy, s wire.Subject, selecti
 }
 
 func TestRemoteSubjectMatchesOnlyExactRuleAndNoIdentityKeys(t *testing.T) {
-	p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "policy.json"), []string{decisionAction})
+	p, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "policy.json"), []string{decisionAction})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +268,7 @@ func TestRemoteSubjectMatchesOnlyExactRuleAndNoIdentityKeys(t *testing.T) {
 }
 
 func TestRemoteSubjectGetsNoAccountDefaultsAndCannotBeAuthorityActor(t *testing.T) {
-	p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "policy.json"), defaultSeed)
+	p, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "policy.json"), defaultSeed)
 	if err != nil {
 		t.Fatal(err)
 	}

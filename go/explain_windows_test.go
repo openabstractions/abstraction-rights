@@ -3,6 +3,7 @@
 package rights
 
 import (
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,7 +15,7 @@ import (
 // identity, as the decision does: a Block saved for the long spelling is the
 // own rule an 8.3 alias of the same file reads, over the default.
 func TestExplainForRecognizesAShortAliasRule(t *testing.T) {
-	spaced := filepath.Join(t.TempDir(), "rule program")
+	spaced := filepath.Join(personfolders.TempDir(t), "rule program")
 	if err := os.Mkdir(spaced, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +27,7 @@ func TestExplainForRecognizesAShortAliasRule(t *testing.T) {
 	if !ok {
 		t.Skip("filesystem has no distinct DOS alias for this file")
 	}
-	p := defaultsPolicy(t, filepath.Join(t.TempDir(), "decisions.json"), scriptHost(t))
+	p := defaultsPolicy(t, filepath.Join(personfolders.TempDir(t), "decisions.json"), scriptHost(t))
 	account := subject(t).Account
 	if err := p.Set(wire.Subject{Account: account, Program: long}, ActionJobSubmit, ResourceDownloadJobs, false); err != nil {
 		t.Fatal(err)

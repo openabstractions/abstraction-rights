@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -19,7 +20,7 @@ import (
 )
 
 func TestPublisherSaveUsesOnlyDefiniteFailureEvidence(t *testing.T) {
-	dir := t.TempDir()
+	dir := personfolders.TempDir(t)
 	openErr := &os.PathError{Op: "open", Path: dir, Err: os.ErrPermission}
 	for _, test := range []struct {
 		name     string
@@ -55,7 +56,7 @@ func TestPublisherSaveUsesOnlyDefiniteFailureEvidence(t *testing.T) {
 }
 
 func TestPublisherSaveReturnsEditError(t *testing.T) {
-	p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), []string{decisionAction})
+	p, err := LoadDecisionPolicy(filepath.Join(personfolders.TempDir(t), "decisions.json"), []string{decisionAction})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +125,7 @@ func rememberTestPublisher(t *testing.T, p *DecisionPolicy, path wire.Subject) w
 }
 
 func TestUnclearPublisherMoveHoldsAcrossReportsAndRetry(t *testing.T) {
-	dir := t.TempDir()
+	dir := personfolders.TempDir(t)
 	p, err := LoadDecisionPolicy(filepath.Join(dir, "decisions.json"), []string{decisionAction})
 	if err != nil {
 		t.Fatal(err)
@@ -505,7 +506,7 @@ func TestPublisherHoldBoundsOverlapAndReleasesMatchingGeneration(t *testing.T) {
 func TestUnclearOrdinaryEditReportsAndKeepsItsError(t *testing.T) {
 	for _, replaced := range []bool{false, true} {
 		t.Run(fmt.Sprint(replaced), func(t *testing.T) {
-			dir := t.TempDir()
+			dir := personfolders.TempDir(t)
 			p, err := LoadDecisionPolicy(filepath.Join(dir, "decisions.json"), []string{decisionAction})
 			if err != nil {
 				t.Fatal(err)
@@ -540,7 +541,7 @@ func TestUnclearOrdinaryEditReportsAndKeepsItsError(t *testing.T) {
 }
 
 func TestPublisherMovePanicIsHeldAndLoggedOnce(t *testing.T) {
-	dir := t.TempDir()
+	dir := personfolders.TempDir(t)
 	p, err := LoadDecisionPolicy(filepath.Join(dir, "decisions.json"), []string{decisionAction})
 	if err != nil {
 		t.Fatal(err)
@@ -588,7 +589,7 @@ func TestPublisherSaveReportsSavedRulesAndBindings(t *testing.T) {
 			name = "rule and binding"
 		}
 		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := personfolders.TempDir(t)
 			p, err := LoadDecisionPolicy(filepath.Join(dir, "decisions.json"), []string{decisionAction})
 			if err != nil {
 				t.Fatal(err)
@@ -676,7 +677,7 @@ func TestDecisionPolicyKeepsAdmittedWorkThroughReports(t *testing.T) {
 		{name: "publisher unclear", publisher: true, saveErr: missingReceipt},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := personfolders.TempDir(t)
 			p, err := LoadDecisionPolicy(filepath.Join(dir, "decisions.json"), []string{decisionAction})
 			if err != nil {
 				t.Fatal(err)
@@ -753,7 +754,7 @@ func TestDecisionPolicyKeepsAdmittedWorkThroughReports(t *testing.T) {
 }
 
 func TestDecisionPolicyAdmitsExactRevokeBeforePreparingSave(t *testing.T) {
-	dir := t.TempDir()
+	dir := personfolders.TempDir(t)
 	p, err := LoadDecisionPolicy(filepath.Join(dir, "decisions.json"), []string{decisionAction})
 	if err != nil {
 		t.Fatal(err)
@@ -821,7 +822,7 @@ func TestDecisionPolicyAdmitsExactRevokeBeforePreparingSave(t *testing.T) {
 }
 
 func TestPublisherReportKeepsErrorsAndStopsAtTheRoundLimit(t *testing.T) {
-	dir := t.TempDir()
+	dir := personfolders.TempDir(t)
 	p, err := LoadDecisionPolicy(filepath.Join(dir, "decisions.json"), []string{decisionAction})
 	if err != nil {
 		t.Fatal(err)

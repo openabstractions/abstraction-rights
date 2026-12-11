@@ -3,6 +3,7 @@ package rights
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,12 +16,12 @@ import (
 // an empty policy. Restoring the file restores the same decisions.
 func TestStateRequiredMakesAMissingFileAnOutage(t *testing.T) {
 	const action = "abstraction.config/user.replace"
-	path := filepath.Join(t.TempDir(), "decisions.json")
+	path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 	policy, err := LoadDecisionPolicy(path, []string{action})
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject := wire.Subject{Account: "S-1-5-21-1-2-3-1001", Program: filepath.Join(t.TempDir(), "app")}
+	subject := wire.Subject{Account: "S-1-5-21-1-2-3-1001", Program: filepath.Join(personfolders.TempDir(t), "app")}
 	if d := policy.Decide(subject, action, "editor"); d.Outcome != wire.DecisionOutcomeNotGranted {
 		t.Fatalf("absent file without StateRequired: %+v", d)
 	}
@@ -64,7 +65,7 @@ func TestStateRequiredMakesAMissingFileAnOutage(t *testing.T) {
 }
 
 func TestRequiredDecisionStateDisappearsAfterPreflight(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "decisions.json")
+	path := filepath.Join(personfolders.TempDir(t), "decisions.json")
 	policy, err := LoadDecisionPolicy(path, []string{decisionAction})
 	if err != nil {
 		t.Fatal(err)

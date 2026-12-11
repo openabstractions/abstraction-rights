@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstraction-rights/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"slices"
@@ -88,7 +89,7 @@ func TestPermitAdmissionInvalidatesTypedLegacyProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := LoadDecisionPolicyWithDefinitions(filepath.Join(t.TempDir(), "policy.json"), []string{selectorUse}, catalog)
+	p, err := LoadDecisionPolicyWithDefinitions(filepath.Join(personfolders.TempDir(t), "policy.json"), []string{selectorUse}, catalog)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +246,7 @@ func TestPermitAdmissionRechecksPreparedTargetAndExactInvalidation(t *testing.T)
 	}
 	// Seed retained permits through the unchanged default provider, then reopen
 	// with admission configured, as an ordinary lifecycle owner does.
-	path := filepath.Join(t.TempDir(), "retained.json")
+	path := filepath.Join(personfolders.TempDir(t), "retained.json")
 	p, err := LoadDecisionPolicy(path, []string{decisionAction, "example/other"})
 	if err != nil {
 		t.Fatal(err)
@@ -276,7 +277,7 @@ func TestPermitAdmissionRechecksPreparedTargetAndExactInvalidation(t *testing.T)
 }
 
 func TestPermitAdmissionTypedAndPreparationFailure(t *testing.T) {
-	p, err := LoadDecisionPolicyWithDefinitions(filepath.Join(t.TempDir(), "policy.json"), []string{selectorUse}, testSelectorCatalog(t, true))
+	p, err := LoadDecisionPolicyWithDefinitions(filepath.Join(personfolders.TempDir(t), "policy.json"), []string{selectorUse}, testSelectorCatalog(t, true))
 	if err != nil {
 		t.Fatal(err)
 	}
