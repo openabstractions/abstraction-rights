@@ -341,9 +341,8 @@ export declare class DispatchError extends Error {
 }
 
 // Own held-right fields; since uses existing RFC3339 time representation.
-// Native Hold also carries Seen. The live
-// [Lease](https://openabstractions.github.io/reference.html#concept-rights.lease)
-// is connection-owned and cannot be recreated from these fields.
+// Native Hold also carries Seen. The live lease is connection-owned and cannot
+// be recreated from these fields.
 export interface HoldMetadata {
   app: string;
   name: string;

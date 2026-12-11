@@ -377,8 +377,8 @@ func observedPeerOf(ctx context.Context, s wire.Subject) *identity.Peer {
 }
 
 // unsignedPeer reports a peer whose image signature the platform examined
-// and did not accept: none, refused, or not meeting the requirement. A platform that examines no signature, as on Linux,
-// reports none of these.
+// and did not accept: none, refused, or not meeting the requirement. A peer
+// whose signature was never examined reports none of these.
 func unsignedPeer(peer *identity.Peer) bool {
 	_, proof := peer.Code.Get()
 	return unsignedProof(proof)

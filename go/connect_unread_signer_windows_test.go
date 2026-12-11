@@ -1,6 +1,7 @@
 package rights
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -11,10 +12,15 @@ import (
 )
 
 // holdUnreadable opens path with no sharing, so nobody reads it until the
-// returned release runs.
-func holdUnreadable(t *testing.T, path string) func() {
+// returned release runs. The returned live reports whether the hold's
+// handle is still open on the file path named when the hold began.
+func holdUnreadable(t *testing.T, path string) (release func(), live func() bool) {
 	t.Helper()
 	name, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := fileIndexOf(name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,14 +29,36 @@ func holdUnreadable(t *testing.T, path string) func() {
 		t.Fatal(err)
 	}
 	released := false
-	release := func() {
+	release = func() {
 		if !released {
 			released = true
 			syscall.CloseHandle(h)
 		}
 	}
 	t.Cleanup(release)
-	return release
+	live = func() bool {
+		var info syscall.ByHandleFileInformation
+		return syscall.GetFileInformationByHandle(h, &info) == nil && fileIndex(info) == want
+	}
+	return release, live
+}
+
+// fileIndexOf is the volume and file index of the file name names.
+func fileIndexOf(name *uint16) ([3]uint32, error) {
+	h, err := syscall.CreateFile(name, 0, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE|syscall.FILE_SHARE_DELETE, nil, syscall.OPEN_EXISTING, syscall.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return [3]uint32{}, err
+	}
+	defer syscall.CloseHandle(h)
+	var info syscall.ByHandleFileInformation
+	if err := syscall.GetFileInformationByHandle(h, &info); err != nil {
+		return [3]uint32{}, err
+	}
+	return fileIndex(info), nil
+}
+
+func fileIndex(info syscall.ByHandleFileInformation) [3]uint32 {
+	return [3]uint32{info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow}
 }
 
 // A signer record that cannot be read now is never a pin without a maker:
@@ -72,15 +100,29 @@ func TestUnreadSignerRecordMovesNoMakerPin(t *testing.T) {
 			t.Fatalf("%s: the person's permit left", when)
 		}
 	}
-	release := holdUnreadable(t, p.imageSignersPath())
+	if pin, err := p.ReadPin(t.Context(), s, ""); err != nil || pin.Maker == "" {
+		t.Fatalf("ReadPin before the record is held: %+v, %v", pin, err)
+	}
+	pinned("before the signer record is held")
+	release, live := holdUnreadable(t, p.imageSignersPath())
+	if f, err := os.Open(p.imageSignersPath()); err == nil {
+		f.Close()
+		t.Fatal("the signer record held without sharing still opens for reading")
+	}
 	if _, err := p.ReadPin(t.Context(), s, ""); err == nil {
-		t.Fatal("ReadPin read no error from an unread signer record")
+		if !live() {
+			t.Fatal("the hold on the signer record was closed by someone else before ReadPin")
+		}
+		t.Fatal("ReadPin read no error from an unread signer record under a live hold")
 	}
 	if _, err := p.PinConnectedImage(t.Context(), unsigned, admit); err == nil {
 		t.Fatal("PinConnectedImage over an unread signer record answered no error")
 	}
 	if _, err := p.WriteConnectRules(t.Context(), "agent", strings.Repeat("d", 48), []wire.PolicyRule{notify}, []ConnectProgram{unsigned}, panel, false, admit, nil); err == nil {
 		t.Fatal("the Connect over an unread signer record answered no error")
+	}
+	if !live() {
+		t.Fatal("the hold on the signer record was closed by someone else")
 	}
 	pinned("while the signer record is unread")
 	release()

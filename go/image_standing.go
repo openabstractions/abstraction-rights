@@ -128,9 +128,7 @@ func (p *DecisionPolicy) PeerImageEvidence(ctx context.Context, peer *identity.P
 // same_signer for its own publisher over a pin with no publisher, and over a
 // publisher pin only when its publisher is the pin's. An unsigned image
 // stands as same_image when its digest is the pin's digest, or over the
-// empty pin as the path's first image. On Linux, where identity examines no
-// signature, every image at a path holds that path's standing. Every other
-// image is refused.
+// empty pin as the path's first image. Every other image is refused.
 func (p *DecisionPolicy) ImageStanding(ctx context.Context, ev identity.ImageEvidence, pin ImagePin) ImageStanding {
 	refused := ImageStanding{Outcome: ImageRefused}
 	if !nativePathSubject(wire.Subject{Program: ev.Program}) {
@@ -139,8 +137,6 @@ func (p *DecisionPolicy) ImageStanding(ctx context.Context, ev identity.ImageEvi
 	if !unsignedProof(ev.Proof) {
 		publisher, ok := identity.PublisherSubject(ev.Program, ev.Code, ev.Proof)
 		switch {
-		case !ok && ev.Platform == "linux":
-			return ImageStanding{Outcome: ImageSame}
 		case !ok:
 			return refused
 		case pin.Publisher == "" || pin.Publisher == publisher:

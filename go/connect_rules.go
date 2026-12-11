@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -77,11 +76,6 @@ type ConnectUndoEdit struct {
 	Revision string
 	Removed  int32
 }
-
-// imagesCarrySignatures is whether identity examines a program's signature
-// on this platform. On Linux it examines none, and every image at a path
-// holds the path's standing (ImageStanding).
-var imagesCarrySignatures = runtime.GOOS != "linux"
 
 type connectRuleEdit struct {
 	source   string
@@ -222,11 +216,11 @@ func (p *DecisionPolicy) WriteConnectRules(ctx context.Context, app, id string, 
 }
 
 // WriteAdministratorConnectRules is WriteConnectRules for a Connect that an
-// administrator's entry made. Where the platform examines signatures, an
-// unsigned program that stands at another image than a pin without a maker
-// loses the permits given to the earlier image as its pin moves to the
-// connected one. Where it examines none, every image at the path holds the
-// path's standing, and the pin moves with every permit kept.
+// administrator's entry made. An unsigned program that stands at another
+// image than a pin without a maker loses the permits given to the earlier
+// image as its pin moves to the connected one. Where the platform examines
+// no signature, every image at the path holds the path's standing, and the
+// pin moves with every permit kept.
 func (p *DecisionPolicy) WriteAdministratorConnectRules(ctx context.Context, app, id string, rules []wire.PolicyRule, programs []ConnectProgram, by wire.Subject, authorize func() error, hold func(func() error) error) ([]wire.PolicyRule, error) {
 	return p.writeConnectRules(ctx, app, id, rules, programs, by, connectRuleEdit{administrator: true}, authorize, hold)
 }
@@ -551,7 +545,7 @@ func (p *DecisionPolicy) replaceConnectReceipt(ctx context.Context, f *decisionF
 			if record.makerOf() != "" {
 				continue
 			}
-			if connect.administrator && imagesCarrySignatures {
+			if connect.administrator {
 				if n := dropPathPermits(f, s, p.sameSelectorSubjectNow); n > 0 {
 					dropped += n
 				}
