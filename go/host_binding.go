@@ -107,6 +107,11 @@ func (p *DecisionPolicy) decidingHostRule(ctx context.Context, f decisionFile, s
 		rule, found := decidingRule(f.Rules, subject, action, resource, now, key)
 		return rule, found, true, false
 	}
+	if p.HostDamaged != nil && p.HostDamaged(name) {
+		rule, found := decidingRule(f.Rules, subject, action, resource, now, key)
+		blocked := found && !rule.Permit && !expired(rule, now)
+		return rule, found, blocked, false
+	}
 	if p.hostAdoptionPending(f) {
 		rule, found := decidingRule(f.Rules, subject, action, resource, now, key)
 		return rule, found, !found || !rule.Permit || expired(rule, now), false

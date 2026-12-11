@@ -146,6 +146,10 @@ type DecisionPolicy struct {
 	// the view is unavailable. Assign before sharing; callbacks must only
 	// read the published snapshot, including during writes under the CAS.
 	CurrentHostBinding func(name string) (binding string, ok bool)
+	// HostDamaged reports a host declaration that is present but unreadable.
+	// Permits on that host decide unavailable and Blocks stay in force until it
+	// is repaired. Assign before sharing; the callback reads the published view.
+	HostDamaged func(name string) bool
 	// MetaHolder, when set, refuses a program as the holder of a class-scoped
 	// meta-rule (RIGHTS-R16). A host names its operator programs here, and
 	// any other program whose own rules optional cleanup must never take; the

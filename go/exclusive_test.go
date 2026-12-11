@@ -3,6 +3,7 @@ package rights
 import (
 	"errors"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -25,9 +26,15 @@ func TestExclusivePermitHasOneHolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := wire.Subject{Account: "u", Program: `C:\apps\first.exe`}
-	second := wire.Subject{Account: "u", Program: `C:\apps\second.exe`}
-	other := wire.Subject{Account: "v", Program: `C:\apps\second.exe`}
+	program := func(name string) string {
+		if runtime.GOOS == "windows" {
+			return `C:\apps\` + name
+		}
+		return "/apps/" + name
+	}
+	first := wire.Subject{Account: "u", Program: program("first.exe")}
+	second := wire.Subject{Account: "u", Program: program("second.exe")}
+	other := wire.Subject{Account: "v", Program: program("second.exe")}
 	if err := p.Set(first, action, "app:notes", true); err != nil {
 		t.Fatal(err)
 	}
