@@ -106,6 +106,7 @@ func (p *DecisionPolicy) PublishAction(expected string, description wire.ActionD
 		if err != nil {
 			return nil, err
 		}
+		shareBefore := p.operatorShare(f)
 		if p.revision(f) != expected {
 			result.Outcome = wire.ActionEditOutcomeConflict
 			capture(f)
@@ -135,7 +136,8 @@ func (p *DecisionPolicy) PublishAction(expected string, description wire.ActionD
 			})
 		}
 		f.Profile = DecisionProfile
-		if !fitsStore(f, 0) {
+		// An edit that keeps or shrinks the operator share always fits.
+		if share := p.operatorShare(f); share > MaxDecisionBytes && share > shareBefore {
 			result = wire.DescriptionEdit{Outcome: wire.ActionEditOutcomeExhausted}
 			return nil, noWrite
 		}
@@ -145,9 +147,6 @@ func (p *DecisionPolicy) PublishAction(expected string, description wire.ActionD
 	})
 	if errors.Is(err, noWrite) {
 		return result, nil
-	}
-	if errors.Is(err, errStateBound) {
-		return wire.DescriptionEdit{Outcome: wire.ActionEditOutcomeExhausted}, nil
 	}
 	if err != nil {
 		return wire.DescriptionEdit{Outcome: wire.ActionEditOutcomeUnavailable}, err

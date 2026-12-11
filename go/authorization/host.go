@@ -13,7 +13,6 @@ import (
 	watch "github.com/openabstractions/abstraction-watch/go"
 	"os/user"
 	"sync"
-	"time"
 )
 
 const MaxFrameBytes = 1 << 20
@@ -117,33 +116,21 @@ func (h *Host) Serve(ctx context.Context) error {
 			defer h.workers.Done()
 			defer release()
 			defer conn.Close()
-			// Only decoded ObservePolicy may use the long call. Ordinary framing,
-			// methods and replies retain the existing five-second deadline.
-			callCtx, cancel := context.WithTimeout(h.ctx, 35*time.Second)
+			// The call runs until its caller's deadline, its close or
+			// shutdown (IPC-D6); ObservePolicy bounds its own wait.
+			callCtx, cancel := context.WithCancel(h.ctx)
 			defer cancel()
-			legacyCtx, cancelLegacy := context.WithTimeout(callCtx, 5*time.Second)
-			defer cancelLegacy()
-			stopLegacy := context.AfterFunc(legacyCtx, cancel)
-			defer stopLegacy()
 			call, e := listen.ReceiveFramed(callCtx, conn, listen.Program, MaxFrameBytes)
 			if call != nil {
 				defer call.Close()
 			}
 			if e == nil {
-				deadline, _ := legacyCtx.Deadline()
-				ordinaryCtx, finishOrdinary := context.WithDeadline(call.WaitContext(), deadline)
+				// Every method ends at the caller's timeout_ms or close.
+				ordinaryCtx, finishOrdinary := wire.CallContext(call.WaitContext(), call.Frame)
 				defer finishOrdinary()
-				longCall := false
 				operator := operatorReceiver{
-					receiver: receiver{host: h, call: call, ctx: ordinaryCtx},
-					observationContext: func() context.Context {
-						if legacyCtx.Err() != nil || !time.Now().Before(deadline) || !stopLegacy() {
-							cancel() // A fired guard can never be revived.
-						} else {
-							longCall = true
-						}
-						return call.WaitContext()
-					},
+					receiver:           receiver{host: h, call: call, ctx: ordinaryCtx},
+					observationContext: call.WaitContext,
 				}
 				var reply []byte
 				reply, e = wire.ServeEndpoint(call.Frame, "openabstractions", "",
@@ -151,9 +138,6 @@ func (h *Host) Serve(ctx context.Context) error {
 					&wire.AuthorizationOperatorDispatcher{Handler: &operator},
 					&wire.SelectorAuthorizationDispatcher{Handler: &selectorReceiver{receiver{host: h, call: call, ctx: ordinaryCtx}}},
 					&wire.SelectorAuthorizationOperatorDispatcher{Handler: &selectorOperatorReceiver{operator}})
-				if !longCall && (legacyCtx.Err() != nil || !time.Now().Before(deadline)) {
-					cancel()
-				}
 				if e == nil {
 					e = call.Reply(reply)
 				}

@@ -357,9 +357,12 @@ func (p *DecisionPolicy) ChangeRuleContext(ctx context.Context, expected string,
 }
 
 // ReadRule returns the saved rule for one target, with its public provenance.
-// Callers authorize first.
+// A rule Revoking names reads as unknown. Callers authorize first.
 func (p *DecisionPolicy) ReadRule(subject wire.Subject, action, resource string) wire.RuleRead {
 	read, _ := p.ReadRuleForRestore(context.Background(), subject, action, resource)
+	if read.Outcome == wire.RuleReadOutcomeFound && p.Revoking != nil && p.Revoking(subject, action, resource) {
+		return wire.RuleRead{Outcome: wire.RuleReadOutcomeUnknown}
+	}
 	return read
 }
 
@@ -552,7 +555,7 @@ func (p *DecisionPolicy) EditAction(expected, action string, register bool, by w
 				return nil, noWrite
 			}
 			entry := registeredAction{Action: action, By: by, At: at}
-			if !fitsStore(f, actionCost(entry)) {
+			if !p.shareFits(f, actionCost(entry)) {
 				result = wire.ActionEdit{Outcome: wire.ActionEditOutcomeExhausted}
 				return nil, noWrite
 			}
@@ -585,9 +588,6 @@ func (p *DecisionPolicy) EditAction(expected, action string, register bool, by w
 	})
 	if errors.Is(err, noWrite) {
 		return result, nil
-	}
-	if errors.Is(err, errStateBound) {
-		return wire.ActionEdit{Outcome: wire.ActionEditOutcomeExhausted}, nil
 	}
 	if err != nil {
 		return wire.ActionEdit{Outcome: wire.ActionEditOutcomeUnavailable}, err

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	cas "github.com/openabstractions/abstraction-cas/go"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/go/testwait"
 	"github.com/openabstractions/abstraction-identity/listen"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -47,7 +48,7 @@ func liveOperator(t *testing.T, p *rights.DecisionPolicy, authorize AuthorizeOpe
 			if err != nil {
 				t.Error(err)
 			}
-		case <-time.After(2 * time.Second):
+		case <-time.After(testWait(t)):
 			t.Error("operator failed to drain")
 		}
 	})
@@ -299,7 +300,7 @@ func TestOperatorCancelledEditAndWireBounds(t *testing.T) {
 	var serverCall context.Context
 	select {
 	case serverCall = <-entered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWait(t)):
 		t.Fatal("edit not admitted")
 	}
 	cancel()
@@ -308,14 +309,14 @@ func TestOperatorCancelledEditAndWireBounds(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Error(err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWait(t)):
 		t.Error("cancel did not stop wait")
 	}
 	// Client cancellation can return before the server observes the closed
 	// connection. Keep the CAS lock held until the admitted call is canceled.
 	select {
 	case <-serverCall.Done():
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWait(t)):
 		t.Fatal("server did not observe cancellation")
 	}
 	close(release)
@@ -358,7 +359,7 @@ func TestOperatorUnconfiguredRefuses(t *testing.T) {
 	}
 }
 
-func TestOperatorLegacyLockBudgetAndLongObservation(t *testing.T) {
+func TestOperatorEditEndsWithItsCallerAndObservationStaysLong(t *testing.T) {
 	p, path := policy(t)
 	entered := make(chan context.Context, 32)
 	h, _, _, endpoint := liveOperator(t, p, func(ctx context.Context, _ *identity.Peer) error {
@@ -394,41 +395,43 @@ func TestOperatorLegacyLockBudgetAndLongObservation(t *testing.T) {
 			<-lockDone
 		}
 	}()
+	// The long observation is parked: what enters from here is the edit.
+	for len(entered) > 0 {
+		<-entered
+	}
 	editDone := make(chan error, 1)
 	subject := nativeSubject(t)
+	editCtx, cancelEdit := context.WithTimeout(context.Background(), testWait(t))
+	defer cancelEdit()
 	go func() {
-		_, e := op.SetRuleContext(context.Background(), initial.Revision, wire.PolicyRule{Subject: subject, Action: action, Resource: "late", Permit: true})
+		_, e := op.SetRuleContext(editCtx, initial.Revision, wire.PolicyRule{Subject: subject, Action: action, Resource: "late", Permit: true})
 		editDone <- e
 	}()
-	var legacyCall context.Context
-	for legacyCall == nil {
+	// The edit waits for the lock as long as its caller does: its context
+	// carries the caller's budget, and the receiver adds none (IPC-D6). The
+	// long observation's rechecks enter with its undated context.
+	var editCall context.Context
+	for editCall == nil {
 		select {
 		case call := <-entered:
-			deadline, ok := call.Deadline()
-			if !ok {
-				t.Fatal("missing call deadline")
-			}
-			if time.Until(deadline) <= 5*time.Second {
-				legacyCall = call
-			} else if time.Until(deadline) < 30*time.Second {
-				t.Fatal("observation lost its long context")
-			}
-		case <-time.After(3 * time.Second):
-			t.Fatal("legacy edit did not enter")
+			editCall = call
+		case <-time.After(testWait(t)):
+			t.Fatal("the edit did not enter")
 		}
 	}
+	cancelEdit()
 	select {
-	case <-legacyCall.Done():
-	case <-time.After(6 * time.Second):
-		t.Fatal("legacy five-second budget extended")
+	case <-editCall.Done():
+	case <-time.After(testWait(t)):
+		t.Fatal("the edit outlived its caller")
 	}
 	select {
 	case e := <-longDone:
-		t.Fatal("long observation inherited legacy deadline", e)
-	case <-time.After(100 * time.Millisecond):
+		t.Fatal("the long observation ended with the edit", e)
+	case <-time.After(stillWaiting):
 	}
 	if h.observationGate.Waiting() != 1 {
-		t.Fatal("long observation ended at legacy deadline")
+		t.Fatal("the long observation ended with the edit")
 	}
 	close(release)
 	released = true
@@ -440,7 +443,7 @@ func TestOperatorLegacyLockBudgetAndLongObservation(t *testing.T) {
 		if e == nil {
 			t.Fatal("expired legacy edit returned success")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWait(t)):
 		t.Fatal("legacy edit did not settle")
 	}
 	snapshot, err := p.OperatorSnapshot()
@@ -453,7 +456,7 @@ func TestOperatorLegacyLockBudgetAndLongObservation(t *testing.T) {
 		if !errors.Is(e, context.Canceled) {
 			t.Fatal(e)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWait(t)):
 		t.Fatal("long observation did not cancel")
 	}
 	waitPolicyObservers(t, h, 0)
@@ -549,6 +552,18 @@ func TestOperatorPolicyPageKeepsItsLegacyCatalogueWhenSeedGrows(t *testing.T) {
 		t.Fatalf("the omitted Block no longer decides: %+v (%v)", got, err)
 	}
 }
+
+// testWait is the time until the test stops waiting for an event it
+// expects.
+func testWait(t *testing.T) time.Duration {
+	t.Helper()
+	return time.Until(testwait.Deadline(t))
+}
+
+// stillWaiting is how long a test watches a wait it expects to go on. A
+// wait that ended wrongly ends within it on an idle machine; under load the
+// check can miss the fault but never fails a correct runtime.
+const stillWaiting = 100 * time.Millisecond
 
 func TestOperatorPolicyWalkCarriesEveryRuleOfAHundredAppActions(t *testing.T) {
 	const seed = "example/seed"

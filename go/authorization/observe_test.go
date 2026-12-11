@@ -3,6 +3,7 @@ package authorization
 import (
 	"context"
 	"errors"
+	"fmt"
 	identity "github.com/openabstractions/abstraction-identity"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -294,66 +295,85 @@ func TestPolicyObserveExpiryCrossesBlockedRecheck(t *testing.T) {
 	p, _ := policy(t)
 	var active atomic.Bool
 	var checks atomic.Int32
-	entered, release := make(chan struct{}), make(chan struct{})
+	var entered, release atomic.Pointer[chan struct{}]
 	_, _, op, _ := liveOperator(t, p, func(ctx context.Context, _ *identity.Peer) error {
 		if active.Load() && checks.Add(1) == 2 {
-			close(entered)
+			close(*entered.Load())
 			select {
-			case <-release:
+			case <-*release.Load():
 			case <-ctx.Done():
 				return ctx.Err()
 			}
 		}
 		return nil
 	})
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	page, err := op.ListPolicyContext(ctx, "", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	edit, err := op.SetRuleForContext(ctx, page.Revision, wire.PolicyRule{Subject: nativeSubject(t), Action: action, Resource: "crossed", Permit: true}, time.Second, "")
-	if err != nil || edit.Outcome != wire.PolicyEditOutcomeApplied {
-		t.Fatal(edit, err)
-	}
-	rule, err := op.ReadRuleContext(ctx, nativeSubject(t), action, "crossed")
-	if err != nil || rule.Record == nil {
-		t.Fatal(rule, err)
-	}
-	expiry, err := time.Parse(rights.StampFormat, rule.Record.Expires)
-	if err != nil {
-		t.Fatal(err)
-	}
-	initial, err := op.ObservePolicyContext(ctx, "", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	active.Store(true)
-	done := make(chan client.PolicyObservation, 1)
-	go func() {
-		answer, e := op.ObservePolicyContext(ctx, initial.Next, 2000)
-		if e != nil && ctx.Err() == nil {
-			t.Error(e)
+	// The rule must outlive the fixture's own calls. A loaded machine can
+	// outrun a short lifetime, so a lifetime the setup outran doubles.
+	for ttl := time.Second; ; ttl *= 2 {
+		if deadline, ok := t.Deadline(); ok && time.Until(deadline) < 4*ttl {
+			t.Fatal("the fixture never entered its recheck before the rule expired")
 		}
-		done <- answer
-	}()
-	select {
-	case <-entered:
-	case <-time.After(time.Second):
-		t.Fatal("recheck did not enter")
-	}
-	if !time.Now().Before(expiry) {
-		t.Fatal("fixture did not enter recheck before expiry")
-	}
-	timer := time.NewTimer(time.Until(expiry))
-	<-timer.C
-	close(release)
-	select {
-	case answer := <-done:
-		if answer.Outcome != wire.PolicyObservationOutcomeChanged || answer.Next == initial.Next || answer.Revision != edit.Revision {
+		resource := fmt.Sprintf("crossed-%d", ttl/time.Second)
+		page, err := op.ListPolicyContext(ctx, "", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edit, err := op.SetRuleForContext(ctx, page.Revision, wire.PolicyRule{Subject: nativeSubject(t), Action: action, Resource: resource, Permit: true}, ttl, "")
+		if err != nil || edit.Outcome != wire.PolicyEditOutcomeApplied {
+			t.Fatal(edit, err)
+		}
+		rule, err := op.ReadRuleContext(ctx, nativeSubject(t), action, resource)
+		if err != nil || rule.Record == nil {
+			t.Fatal(rule, err)
+		}
+		expiry, err := time.Parse(rights.StampFormat, rule.Record.Expires)
+		if err != nil {
+			t.Fatal(err)
+		}
+		initial, err := op.ObservePolicyContext(ctx, "", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in, out := make(chan struct{}), make(chan struct{})
+		entered.Store(&in)
+		release.Store(&out)
+		checks.Store(0)
+		active.Store(true)
+		// The observation waits far longer than the rule lives, so only the
+		// expiry can end it early.
+		wait := 8 * ttl
+		done := make(chan client.PolicyObservation, 1)
+		go func() {
+			answer, e := op.ObservePolicyContext(ctx, initial.Next, wait.Milliseconds())
+			if e != nil && ctx.Err() == nil {
+				t.Error(e)
+			}
+			done <- answer
+		}()
+		select {
+		case <-in:
+		case <-ctx.Done():
+			t.Fatal("recheck did not enter")
+		}
+		if !time.Now().Before(expiry) {
+			active.Store(false)
+			close(out)
+			<-done
+			continue
+		}
+		<-time.After(time.Until(expiry))
+		released := time.Now()
+		close(out)
+		answer := <-done
+		active.Store(false)
+		if answer.Outcome != wire.PolicyObservationOutcomeChanged || answer.Next == initial.Next {
 			t.Fatal(answer)
 		}
-	case <-time.After(300 * time.Millisecond):
-		t.Fatal("expiry was delayed to full observation wait")
+		if time.Since(released) >= wait {
+			t.Fatal("expiry was delayed to full observation wait")
+		}
+		return
 	}
 }

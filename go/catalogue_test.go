@@ -204,7 +204,7 @@ func TestCatalogueRegistrationConflictRetirementAndBounds(t *testing.T) {
 	if registered < 2*MaxDecisionActions {
 		t.Fatalf("the store took only %d whole batches of actions", registered)
 	}
-	if !strings.Contains(ErrCatalogueFull.Error(), "store is full (4 MiB)") {
+	if !strings.Contains(ErrCatalogueFull.Error(), "The permissions store is full") {
 		t.Fatalf("the refusal does not name the store: %v", ErrCatalogueFull)
 	}
 	full, _ := p.OperatorSnapshot()

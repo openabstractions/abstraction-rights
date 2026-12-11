@@ -178,9 +178,6 @@ func (p *DecisionPolicy) audited(ctx context.Context, data, next []byte) ([]byte
 	if err != nil {
 		return nil, err
 	}
-	if len(largest) > MaxDecisionBytes {
-		return nil, errors.New("rights: state byte bound")
-	}
 	if _, err := p.decodeDecision(largest); err != nil {
 		return nil, err
 	}

@@ -236,64 +236,15 @@ clients read the catalogue through `ListActionDescriptions`. The application
 still enforces its action with `Decide` at every disclosure boundary
 (RIGHTS-O11/R17/R4).
 
-## Deprecated token service (removed in Train B (expected 0.9.0), W2-01a)
+## Removed token service
 
-The native token service (`rights`, `keepawake`, `openabstractions serve rights`)
-is deprecated and removed in Train B (expected 0.9.0). The product surface is
-the decision service above. The token service issues tokens for resource
-rights a person has granted; its one right is `awake`, held for the
-application by the service, so revoking the right releases the machine the
-same second. The resource layer holds the `awake` state as a lease of its
-`awake` resource, and this layer keeps `awake` as an alias for that lease's
-rule.
-
-| word | meaning |
-|---|---|
-| **resource right** | one name from a closed vocabulary; the first is `awake`. Absent means no |
-| **registration** | the device authorization grant (RFC 8628): an application connects, says its name and the rights it wants, and waits for a person |
-| **grant** | a person's act; its subject is the application, designated by its secret |
-| **token** | a bearer credential (RFC 6750) scoped to one resource right and one hour |
-| **hold** | a resource right in use, kept by the service on the application's behalf |
-| **check** | token introspection (RFC 7662) for a resource holder in another process |
-
-```console
-go build -o bin/ ./go/cmd/...
-bin/asksd
-openabstractions serve rights
-bin/keepawake encoding a long video
-bin/asks pending
-bin/asks answer 5a20a0 allow
-bin/rights holds
-bin/rights revoke keepawake awake
-```
-
-`asksd` and `asks` come from the asks repository. Do not start these services
-beside the runtime on their default endpoints. The standalone policy lives in
-`policy.json` under `os.UserConfigDir()/openabstractions/rights`, or
-`-state <dir>`.
-
-- A registration is a question in
-  [`asks`](https://github.com/openabstractions/abstraction-asks), carrying what
-  the platform proved about who connected (`identity.Bind`). The secret goes
-  back over the connection the identity was bound on.
-- Every operation binds its caller through `listen.Receive` before it parses the
-  request; a caller the kernel cannot identify is refused. A test sends every
-  operation with a valid credential and no identity and expects nine refusals.
-- The grant's subject is the application, designated by its secret. The
-  registering identity is evidence shown to the person once.
-- The endpoint admits one user account: the Windows pipe's DACL names it, and
-  the Unix socket is mode 0600. The service does not defend one application
-  from another running as the same user at the same integrity level.
-- `grant` and an answer in `asks` are the person's acts; the policy tool proves
-  the person by possessing `admin.secret`, a file only that user can read.
-- Refusals carry an optional stable `code` beside the diagnostic `error` text;
-  either nonempty field means refusal. Go clients return `*RemoteError`. The
-  [code constants](go/errors.go) define the vocabulary.
-- A service restart drops every hold; applications see `Lease.Done()` and must
-  ask again. Registrations wait five minutes for an answer.
-
-It runs end to end on Windows 11 over a named pipe. The Linux and macOS paths
-(`systemd-inhibit`, `caffeinate`) have never run.
+The token service (`openabstractions serve rights`, the `rights` and
+`keepawake` commands, and the Go `Client`, `Serve` and `Start`) is removed;
+[docs/REMOVED.md](https://github.com/openabstractions/abstractions/blob/main/docs/REMOVED.md)
+entry 25 records it. The decision service above is the product surface. The
+resource layer holds `awake` as a lease of its `awake` resource
+(`abstraction-resource/go/wake`, resource `lease@1`), and resource's own
+`keepawake` command takes that lease.
 
 ## Status
 

@@ -48,19 +48,11 @@ const MaxRuleWhy = 256
 // StampFormat is the UTC service time carried by provenance and expiry.
 const StampFormat = "2006-01-02T15:04:05.000Z"
 
-// ErrCatalogueFull reports a registration that would take the policy file past
-// MaxDecisionBytes.
-var ErrCatalogueFull = errors.New("rights: the permissions store is full (4 MiB)")
+// ErrCatalogueFull reports a registration that would take the operator-registered
+// actions and descriptions past MaxDecisionBytes.
+var ErrCatalogueFull = errors.New("rights: The permissions store is full: registered actions and descriptions use 4 MiB.")
 
-// errStateBound reports an edit whose resulting file passes MaxDecisionBytes.
-var errStateBound = errors.New("rights: state byte bound")
 
-// fitsStore reports whether f, with extra bytes more, stays within the file's
-// bound.
-func fitsStore(f decisionFile, extra int) bool {
-	raw, err := json.Marshal(f)
-	return err == nil && len(raw)+extra <= MaxDecisionBytes
-}
 
 // actionCost is the encoded size an added registration takes in the file.
 func actionCost(entry registeredAction) int {
@@ -1018,10 +1010,14 @@ func (p *DecisionPolicy) readDecisionHeld(ctx context.Context) ([]byte, error) {
 // there; a sharing violation, a writer holding the file, retries until ctx ends.
 func (p *DecisionPolicy) readDecisionBytes(ctx context.Context) ([]byte, error) {
 	first, cancel := context.WithTimeout(ctx, DecisionDeniedRetry)
-	data, e := cas.ReadLimitContext(first, p.path, MaxDecisionBytes)
+	data, e := cas.ReadLimitContext(first, p.path, unboundedState)
+	shortened := first.Err() != nil
 	cancel()
-	if errors.Is(e, cas.ErrRefused) && !errors.Is(e, os.ErrPermission) && ctx.Err() == nil {
-		data, e = cas.ReadLimitContext(ctx, p.path, MaxDecisionBytes)
+	// The short bound is for a denied open; a read it cut off reads again
+	// within the caller's budget.
+	cutOff := shortened && errors.Is(e, context.DeadlineExceeded) && !errors.Is(e, cas.ErrRefused)
+	if (cutOff || errors.Is(e, cas.ErrRefused) && !errors.Is(e, os.ErrPermission)) && ctx.Err() == nil {
+		data, e = cas.ReadLimitContext(ctx, p.path, unboundedState)
 	}
 	if e == nil && data == nil && p.StateRequired {
 		return nil, ErrDecisionStateMissing
@@ -1145,7 +1141,7 @@ func (p *DecisionPolicy) saveContext(ctx context.Context, edit func([]byte) ([]b
 	if p.changeState != nil {
 		change = p.changeState
 	}
-	err := change(ctx, p.path, MaxDecisionBytes, func(data []byte) ([]byte, error) {
+	err := change(ctx, p.path, unboundedState, func(data []byte) ([]byte, error) {
 		if data == nil && p.StateRequired {
 			return nil, ErrDecisionStateMissing
 		}
@@ -1182,16 +1178,10 @@ func (p *DecisionPolicy) checkedChange(edit func([]byte) ([]byte, error)) func([
 		if err != nil || next == nil {
 			return next, err
 		}
-		if len(next) > MaxDecisionBytes {
-			return nil, errStateBound
-		}
 		var stampErr error
 		next, stampErr = p.orderChange(data, next)
 		if stampErr != nil {
 			return nil, stampErr
-		}
-		if len(next) > MaxDecisionBytes {
-			return nil, errStateBound
 		}
 		decoded, err := p.decodeDecision(next)
 		if err != nil {
@@ -1353,11 +1343,7 @@ func (p *DecisionPolicy) RegisterActions(actions []string) error {
 		}
 		full = false
 		added := false
-		raw, e := json.Marshal(f)
-		if e != nil {
-			return nil, e
-		}
-		size := len(raw)
+		size := p.operatorShare(f)
 		held := map[string]bool{}
 		for _, action := range p.catalogue(f) {
 			held[action] = true
@@ -1367,13 +1353,16 @@ func (p *DecisionPolicy) RegisterActions(actions []string) error {
 				continue
 			}
 			entry := registeredAction{Action: action, By: p.native, At: at}
-			if size+actionCost(entry) > MaxDecisionBytes {
+			counted := !p.compiledAction(action)
+			if counted && size+actionCost(entry) > MaxDecisionBytes {
 				full = true
 				continue
 			}
-			addAction(&f, entry)
+			f.Actions = append(f.Actions, entry)
 			held[action] = true
-			size += actionCost(entry)
+			if counted {
+				size += actionCost(entry)
+			}
 			added = true
 		}
 		if !added {
@@ -1382,10 +1371,11 @@ func (p *DecisionPolicy) RegisterActions(actions []string) error {
 			}
 			return data, nil
 		}
+		slices.SortFunc(f.Actions, func(a, b registeredAction) int { return strings.Compare(a.Action, b.Action) })
 		f.Profile = DecisionProfile
 		return json.Marshal(f)
 	})
-	if errors.Is(err, errStateBound) || err == nil && full {
+	if err == nil && full {
 		return ErrCatalogueFull
 	}
 	return err

@@ -28,7 +28,7 @@ func TestRevokingRuleIsAbsentInEveryDecisionMethod(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.Revoking = func(_ wire.Subject, action, resource string) bool {
-		return action == decisionAction && resource == "revoked"
+		return action == decisionAction && (resource == "revoked" || resource == "revoked-block")
 	}
 	ctx := context.Background()
 	methods := map[string]func(resource string) wire.DecisionOutcome{
@@ -78,8 +78,20 @@ func TestRevokingRuleIsAbsentInEveryDecisionMethod(t *testing.T) {
 		t.Error("RevokingSnapshot leaves out the rule the host still has to revoke")
 	}
 
-	// A Block being revoked reads as absent too, and a standing Block on
-	// another resource still denies.
+	if got := p.ReadRule(s, decisionAction, "revoked").Outcome; got != wire.RuleReadOutcomeUnknown {
+		t.Errorf("ReadRule reads the rule being revoked as %v", got)
+	}
+
+	// A Block being revoked reads as absent; a standing Block on a resource
+	// Revoking does not name still denies.
+	if err := p.Set(s, decisionAction, "revoked-block", false); err != nil {
+		t.Fatal(err)
+	}
+	for name, decide := range methods {
+		if got := decide("revoked-block"); got != wire.DecisionOutcomeNotGranted {
+			t.Errorf("%s: the Block being revoked reads %v, want not_granted", name, got)
+		}
+	}
 	if err := p.Set(s, decisionAction, "blocked", false); err != nil {
 		t.Fatal(err)
 	}

@@ -262,6 +262,25 @@ the caller's path subject. Held by: `go/publisher_subjects_windows_test.go`
 identity's injected trust anchor), `go/publisher_audit_test.go` and
 `serve/publisher_grants_windows_test.go`.
 
+**Installed integrations connect their declared host.** Ruling
+2026-12-22 app-programs and owner rule 2026-12-19 ("installing is
+connecting"). An app's receiver name (`abstraction.facade/application.receive`
+on `app:<name>`) goes with no question to the program an integration in the
+administrators' integrations folder declares as that app's `agent_host`.
+The declaration is the integration's administrator-only Panel manifest. The
+program must run the declared file, signed by the declared signer. A Block
+and another holder are decided first. The integration answers once per
+account, host and name, and only when the person never answered that host's
+name question; after that, the ordinary question decides. The rule carries
+the reason "Installed with its OpenAbstractions integration" and follows the
+declaration: it moves to a newly declared host that passes the same checks,
+and it goes when no installed integration declares the name. A new install
+then answers once again, unless the person removed the name or answered its
+question. A rule the person made is never changed by this. The administrator's install
+is for the whole computer: it connects the declared host in every account
+of the computer that has that host. Held by
+`serve/receiver_name_installed_host_test.go`.
+
 **[RIGHTS-A9] An unsigned program's permits belong to its image.** Ruling
 2026-12-12 rights-v2 §8.1 and owner direction 2026-11-23 ("an unsigned
 program put in its place gets nothing"). An unsigned program is one whose
@@ -316,10 +335,10 @@ Held by: `go/image_pins_windows_test.go` (tag `oa_identitytest`),
 
 **[RIGHTS-R1] A registered action is a bounded, closed name.** The
 registered actions are the decision service's configured seed plus every
-action `RegisterAction` has added. The catalogue is bounded by the policy
-file's 4 MiB (RIGHTS-R5), and no count of actions bounds it. A registration
-that would take the file past that bound MUST answer `exhausted`, and its log
-line names the full store. The seed and the installation actions are always
+action `RegisterAction` has added. Operator-registered actions and
+descriptions together are bounded by 4 MiB (RIGHTS-R5), and no count of
+actions bounds them. An operator registration that would pass that bound MUST
+answer `exhausted`, and its log line names the full store. The seed and the installation actions are always
 held, whatever the number of app actions. Each operator@1 policy page names
 its own actions (RIGHTS-O3). A registered action name MUST match
 `<owner>/<name>`: owner is 1..64
@@ -358,8 +377,12 @@ decision-policy format `rights-decisions@7`, with canonical @2 to @6 still
 readable; a version 1 file MUST be refused. Default switch state
 (RIGHTS-R22) MUST appear only in @7. The seed may hold any bounded
 exact strings. The loader MUST refuse a file whose rules name an action
-outside the seed and its registered actions. The retained set is bounded by
-`MaxDecisionBytes`. A larger seed or a new installation action preserves prior rules, including
+outside the seed and its registered actions. The 4 MiB bound
+(`MaxDecisionBytes`) applies to the actions and descriptions that operator
+programs registered; seed and installation actions, rules, answers and the
+other records are bounded by their own counts. The file has no total limit:
+those counts and field bounds, checked while decoding, and the read budget
+(RIGHTS-R2) bound it. A larger seed or a new installation action preserves prior rules, including
 explicit Blocks.
 
 **[RIGHTS-R6] Registering an already-registered action writes nothing.**
@@ -1382,7 +1405,8 @@ version holds it.
 
 | what | bound | rule |
 | --- | --- | --- |
-| registered actions | bounded by the 4 MiB policy file; at most 64 names of 128 bytes per operator@1 page | RIGHTS-R1, RIGHTS-O3 |
+| registered actions | operator-registered actions and descriptions within 4 MiB; at most 64 names of 128 bytes per operator@1 page | RIGHTS-R1, RIGHTS-O3 |
+| policy file | no total limit; each list's count and field bounds | RIGHTS-R5 |
 | registered action owner | 1..64 bytes | RIGHTS-R1 |
 | registered action name | 1..63 bytes | RIGHTS-R1 |
 | account | 1..128 bytes | RIGHTS-R10 |

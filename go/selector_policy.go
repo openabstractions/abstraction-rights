@@ -864,7 +864,7 @@ func sortSelectorState(f *decisionFile) {
 // owning-codec bytes, not state-file-defined schemas.
 func encodeSelectorState(f decisionFile) ([]byte, error) {
 	data, e := json.Marshal(f)
-	if e != nil || len(data) > MaxDecisionBytes {
+	if e != nil {
 		return nil, errors.New("rights: selector state byte bound")
 	}
 	return data, nil

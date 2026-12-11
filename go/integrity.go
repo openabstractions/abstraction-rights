@@ -95,7 +95,7 @@ func (p *DecisionPolicy) CheckIntegrity(ctx context.Context) error {
 	if p.integrityPath == "" {
 		return nil
 	}
-	return cas.ChangeLimitContext(ctx, p.path, MaxDecisionBytes, func(cur []byte) ([]byte, error) {
+	return cas.ChangeLimitContext(ctx, p.path, unboundedState, func(cur []byte) ([]byte, error) {
 		if cur == nil {
 			return cur, nil
 		}
@@ -206,7 +206,7 @@ func IntegrityAtOrBefore(ctx context.Context, recordPath, statePath, auditPath s
 	if err != nil || data == nil || json.Unmarshal(data, &record) != nil || record.Profile != IntegrityRecordProfile || !validAuditHead(record.Head) {
 		return false
 	}
-	state, err := cas.ReadLimitContext(ctx, statePath, MaxDecisionBytes)
+	state, err := cas.ReadContext(ctx, statePath)
 	var f decisionFile
 	if err != nil || state == nil || json.Unmarshal(state, &f) != nil || !validAuditHead(f.AuditHead) || ctx.Err() != nil {
 		return false

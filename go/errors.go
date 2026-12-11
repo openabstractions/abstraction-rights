@@ -2,6 +2,11 @@ package rights
 
 import "errors"
 
+// ErrNoService, wrapped, is the one error that is not an answer: nothing
+// listened at the endpoint. Everything else a rights client returns is what
+// the service said.
+var ErrNoService = errors.New("rights: no service")
+
 // Refusal codes are stable protocol identifiers. Error text remains diagnostic.
 const (
 	CodeInternal          = "internal"
