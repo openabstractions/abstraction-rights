@@ -207,9 +207,21 @@ func TestCatalogueRegistrationConflictRetirementAndBounds(t *testing.T) {
 	if !strings.Contains(ErrCatalogueFull.Error(), "The permissions store is full") {
 		t.Fatalf("the refusal does not name the store: %v", ErrCatalogueFull)
 	}
+	// The last batch left less room than one of its names takes. A shorter name
+	// may still fit, by the length of this machine's program path; after a few
+	// of them the store refuses.
 	full, _ := p.OperatorSnapshot()
-	if r, err := p.EditAction(full.Revision, "bulk/"+name+"over", true, operator, allow); err != nil || r.Outcome != wire.ActionEditOutcomeExhausted || r.Revision != "" {
-		t.Fatal(r, err)
+	revision := full.Revision
+	for i := 0; ; i++ {
+		r, err := p.EditAction(revision, fmt.Sprintf("bulk/%sover%d", name, i), true, operator, allow)
+		if err == nil && r.Outcome == wire.ActionEditOutcomeApplied && i < 3 {
+			revision = r.Revision
+			continue
+		}
+		if err != nil || r.Outcome != wire.ActionEditOutcomeExhausted || r.Revision != "" {
+			t.Fatal(i, r, err)
+		}
+		break
 	}
 }
 
