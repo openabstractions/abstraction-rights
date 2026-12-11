@@ -372,6 +372,41 @@ func TestDifferentPublisherGetsNothingAndIsAskedAgain(t *testing.T) {
 	}
 }
 
+func TestColdPublisherGrantNeedsMatchingPeer(t *testing.T) {
+	f := newPublisherFixture(t)
+	install(t, f.app, f.builds["1.0"])
+	path := f.pathSubject(f.app)
+	if err := f.policy.Set(path, publisherAction, "chat", true); err != nil {
+		t.Fatal(err)
+	}
+	peer, _ := connect(t, f.app)
+	if got := f.require(t, peer, "chat"); got != "permitted" {
+		t.Fatalf("initial conversion: %s", got)
+	}
+	f.policy.Close()
+	state := f.stateFile(t)
+	if !boundTo(state, path, publisherSubjectWant) || !installedUnder(state, path, publisherSubjectWant) ||
+		len(state.Rules) != 1 || state.Rules[0].Subject.Program != publisherSubjectWant {
+		t.Fatal("expected a durable publisher binding, approved root and publisher rule")
+	}
+
+	// Reopen the policy while the same signed process is still connected.
+	// Only the second decision carries its identity.
+	cold, err := LoadDecisionPolicy(f.state, []string{publisherAction})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cold.Close()
+	cold.OwnPublisher = f.policy.OwnPublisher
+	f.policy = cold
+	if got := cold.Decide(path, publisherAction, "chat"); got.Outcome != wire.DecisionOutcomeNotGranted {
+		t.Fatalf("cold peerless decision: %+v", got)
+	}
+	if got := f.require(t, peer, "chat"); got != "permitted" {
+		t.Fatalf("matching signed process: %s", got)
+	}
+}
+
 func TestPeerlessDecisionUsesTheProvenPublisherWhileTheFileIsUnchanged(t *testing.T) {
 	f := newPublisherFixture(t)
 	install(t, f.app, f.builds["1.0"])
@@ -414,50 +449,10 @@ func TestPublisherRulesDecideTheLegacyPermissionEffectAndExplanation(t *testing.
 	}
 }
 
-// On a developer machine an unsigned image at a path a publisher took over
-// keeps that publisher's rules when the host's NewImageKeepsRules vouches
-// for the program; off one it gets nothing, as before.
-func TestUnsignedImageKeepsPublisherRulesOnDeveloperMachine(t *testing.T) {
-	t.Run("developer", func(t *testing.T) { unsignedBoundCase(t, true) })
-	t.Run("release", func(t *testing.T) { unsignedBoundCase(t, false) })
-}
-
-func unsignedBoundCase(t *testing.T, developer bool) {
-	{
-		f := newPublisherFixture(t)
-		path := f.pathSubject(f.app)
-		f.policy.NewImageKeepsRules = func(program string) bool { return developer && program == path.Program }
-		install(t, f.app, f.builds["1.0"])
-		if err := f.policy.Set(path, publisherAction, "chat", true); err != nil {
-			t.Fatal(err)
-		}
-		peer, stop := connect(t, f.app)
-		if got := f.require(t, peer, "chat"); got != "permitted" {
-			t.Fatalf("signed app: %s", got)
-		}
-		stop()
-		if _, ok := publisherBound(f.stateFile(t), path); !ok {
-			t.Fatal("the signed connection bound no publisher")
-		}
-		install(t, f.app, f.builds["unsigned"])
-		peer, stop = connect(t, f.app)
-		want := "not_granted"
-		if developer {
-			want = "permitted"
-		}
-		if got := f.require(t, peer, "chat"); got != want {
-			t.Fatalf("developer=%v unsigned image: %s, want %s", developer, got, want)
-		}
-		stop()
-	}
-}
-
-// A person's refusal written on the path while an unsigned image keeps its
-// publisher's rules on a developer machine still decides for that image.
-func TestUnsignedImageOnDeveloperMachineKeepsPathRefusal(t *testing.T) {
+// An unsigned image at a path a publisher took over gets nothing.
+func TestUnsignedImageAtPublisherPathGetsNothing(t *testing.T) {
 	f := newPublisherFixture(t)
 	path := f.pathSubject(f.app)
-	f.policy.NewImageKeepsRules = func(program string) bool { return program == path.Program }
 	install(t, f.app, f.builds["1.0"])
 	if err := f.policy.Set(path, publisherAction, "chat", true); err != nil {
 		t.Fatal(err)
@@ -470,13 +465,7 @@ func TestUnsignedImageOnDeveloperMachineKeepsPathRefusal(t *testing.T) {
 	install(t, f.app, f.builds["unsigned"])
 	peer, stop = connect(t, f.app)
 	defer stop()
-	if got := f.require(t, peer, "chat"); got != "permitted" {
-		t.Fatalf("unsigned image on a developer machine: %s", got)
-	}
-	if err := f.policy.Set(path, publisherAction, "chat", false); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.require(t, peer, "chat"); got != "denied" {
-		t.Fatalf("after the person refused the path: %s, want denied", got)
+	if got := f.require(t, peer, "chat"); got != "not_granted" {
+		t.Fatalf("unsigned image: %s, want not_granted", got)
 	}
 }

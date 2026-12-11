@@ -254,16 +254,6 @@ func auditChanges(b, a decisionFile, cause string) ([]AuditChange, error) {
 	diff("rule", rules(b), rules(a))
 	diff("typed_rule", typed(b), typed(a))
 	diff("default_switch", switches(b), switches(a))
-	if cause == AuditCauseDeveloperMachine {
-		pins := func(f decisionFile) map[string]json.RawMessage {
-			m := map[string]json.RawMessage{}
-			for _, pin := range f.ImagePins {
-				m[imagePinKey(pin)] = raw(pin)
-			}
-			return m
-		}
-		diff("image_pin", pins(b), pins(a))
-	}
 	if failed != nil {
 		return nil, failed
 	}

@@ -21,6 +21,20 @@ type DefinitionCatalog struct {
 	definitions map[string]wire.PermissionDefinition
 	profiles    map[string]func(string) bool
 	selectors   *selectorCatalog
+	exclusive   map[string]bool
+}
+
+// DefinitionOption sets a composition fact on a DefinitionCatalog.
+type DefinitionOption func(*DefinitionCatalog)
+
+// WithExclusiveActions names the actions of which at most one subject holds a
+// permit on any one resource.
+func WithExclusiveActions(actions ...string) DefinitionOption {
+	return func(c *DefinitionCatalog) {
+		for _, action := range actions {
+			c.exclusive[action] = true
+		}
+	}
 }
 
 func definitionText(value string, max int) bool {
@@ -53,8 +67,11 @@ func cloneDefinition(value wire.PermissionDefinition) wire.PermissionDefinition 
 // NewDefinitionCatalog receives the profile bindings known to trusted composition.
 // Unknown referenced profiles/versions and incomplete bindings refuse the whole
 // catalogue. Binding serialization or app metadata creates no profile authority.
-func NewDefinitionCatalog(definitions []wire.PermissionDefinition, profiles map[string]func(string) bool) (*DefinitionCatalog, error) {
-	catalog := &DefinitionCatalog{definitions: make(map[string]wire.PermissionDefinition), profiles: make(map[string]func(string) bool)}
+func NewDefinitionCatalog(definitions []wire.PermissionDefinition, profiles map[string]func(string) bool, options ...DefinitionOption) (*DefinitionCatalog, error) {
+	catalog := &DefinitionCatalog{definitions: make(map[string]wire.PermissionDefinition), profiles: make(map[string]func(string) bool), exclusive: make(map[string]bool)}
+	for _, option := range options {
+		option(catalog)
+	}
 	for name, validate := range profiles {
 		if !definitionProfile(name) || validate == nil {
 			return nil, errors.New("rights: invalid compiled resource profile")

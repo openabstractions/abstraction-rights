@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -126,6 +127,7 @@ func (c *DefinitionCatalog) WithSelectors(defs []wire.SelectorPermissionDefiniti
 	for p, v := range c.profiles {
 		out.profiles[p] = v
 	}
+	out.exclusive = maps.Clone(c.exclusive)
 	sc := &selectorCatalog{definitions: map[wire.PermissionKey]wire.SelectorPermissionDefinition{}, profiles: map[string]ResourceProfile{}, bundles: map[string]wire.PermissionBundleDefinition{}}
 	for _, d := range c.Definitions() {
 		sc.definitions[keyOf(d)] = wire.SelectorPermissionDefinition{Definition: d, Label: d.Action, SupportedSelectors: []wire.ResourceSelectorKind{}, FirstUseSelectors: []wire.ResourceSelectorKind{}, Collection: d.Lifecycle, AllEffect: "", RequestType: d.ResourceType}

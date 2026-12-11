@@ -73,3 +73,42 @@ func TestEnsureRulesFromWritesOnlyWhileSourceHolds(t *testing.T) {
 		}
 	}
 }
+
+// A carried Connect rule moves no image pin: the target is pinned to the
+// first image rights identifies there.
+func TestCarriedConnectRuleMovesNoPin(t *testing.T) {
+	const read = "example.service/read"
+	p, err := LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), []string{read})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := subject(t)
+	if err := p.ConfigureDefaults(actor.Account, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	source := wire.PolicyRule{Subject: wire.Subject{Account: actor.Account, Program: filepath.Join(dir, "helper.exe")}, Action: read, Resource: "*", Permit: true}
+	target := source
+	target.Subject.Program = filepath.Join(dir, "moved", "helper.exe")
+	admit := func() error { return nil }
+	program := ConnectProgram{Path: source.Subject.Program, SHA256: strings.Repeat("a", 64), Size: 10}
+	if _, err := p.WriteConnectRules(t.Context(), "editor", strings.Repeat("c", 48), []wire.PolicyRule{source}, []ConnectProgram{program}, actor, false, admit, nil); err != nil {
+		t.Fatal(err)
+	}
+	f, _, err := p.readDecisionAdmitted(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := imagePinOf(f, source.Subject); !ok {
+		t.Fatal("Connect pinned no image at its source")
+	}
+	if done, err := p.EnsureRulesFrom(t.Context(), []wire.PolicyRule{source}, []wire.PolicyRule{target}, RuleEdit{By: actor, Why: "moved"}, admit); err != nil || !done[0] {
+		t.Fatalf("carry: %v %v", done, err)
+	}
+	if f, _, err = p.readDecisionAdmitted(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if pin, ok := imagePinOf(f, target.Subject); ok {
+		t.Fatalf("the carry moved the pin: %+v", pin)
+	}
+}

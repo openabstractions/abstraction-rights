@@ -195,30 +195,18 @@ func (p *DecisionPolicy) writeConnectRules(ctx context.Context, app, id string, 
 	return connect.written, nil
 }
 
-// A Connect copy keeps any original image condition. A destination pin
-// owned by a different image, or unrelated existing permits, must not be
-// changed by this copy.
-func (p *DecisionPolicy) carriedConnectPin(f decisionFile, source, target wire.Subject) (imagePin, error) {
+// carriedConnectTarget refuses a Connect copy onto a path whose pin names
+// another image than the source's pin. A copy moves no pin: rights pins the
+// first image it identifies at the target.
+func carriedConnectTarget(f decisionFile, source, target wire.Subject) error {
 	pin, ok := imagePinOf(f, source)
 	if !ok {
-		return imagePin{}, nil
+		return nil
 	}
-	if current, exists := imagePinOf(f, target); exists {
-		if current.Image == pin.Image && current.Size == pin.Size {
-			return imagePin{}, nil
-		}
-		return imagePin{}, errors.New("rights: moved Connect target has a different image pin")
+	if current, exists := imagePinOf(f, target); exists && (current.Image != pin.Image || current.Size != pin.Size) {
+		return errors.New("rights: moved Connect target has a different image pin")
 	}
-	if !nativePathSubject(target) || len(f.ImagePins) >= MaxImagePins ||
-		slices.ContainsFunc(f.Rules, func(r decisionRule) bool {
-			return r.Permit && r.Subject.Account == target.Account && sameSubjectPrograms(r.Subject.Program, target.Program)
-		}) || slices.ContainsFunc(f.SelectorRules, func(r selectorRule) bool {
-		return r.Permit && r.Subject.Account == target.Account && sameSubjectPrograms(r.Subject.Program, target.Program)
-	}) {
-		return imagePin{}, errors.New("rights: cannot preserve the moved Connect image pin")
-	}
-	pin.Account, pin.Program = target.Account, target.Program
-	return pin, nil
+	return nil
 }
 
 func (p *DecisionPolicy) canWriteConnectRule(ctx context.Context, f decisionFile, rule wire.PolicyRule, program ConnectProgram, migrate bool, at string) (imagePin, bool) {

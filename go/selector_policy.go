@@ -659,6 +659,10 @@ func (p *DecisionPolicy) CheckLegacyOperationContext(ctx context.Context, subjec
 }
 
 func (p *DecisionPolicy) checkLegacyOperationAdmitted(ctx context.Context, subject wire.Subject, req wire.LegacyOperationRequest) wire.Decision {
+	return p.checkLegacyWithImage(ctx, subject, req, nil)
+}
+
+func (p *DecisionPolicy) checkLegacyWithImage(ctx context.Context, subject wire.Subject, req wire.LegacyOperationRequest, retained *programImage) wire.Decision {
 	if p.deferredNativeDecision(ctx, subject) != nil {
 		return wire.Decision{Outcome: wire.DecisionOutcomeUnavailable}
 	}
@@ -674,6 +678,14 @@ func (p *DecisionPolicy) checkLegacyOperationAdmitted(ctx context.Context, subje
 	f, revision, e := p.readDecisionAdmitted(ctx)
 	if e != nil {
 		return wire.Decision{Outcome: wire.DecisionOutcomeUnavailable}
+	}
+	if retained != nil {
+		// Compare against the same snapshot as the grant and any Blocks.
+		binding := ruleSubjectOf(ctx, s)
+		if pin, ok := imagePinOf(f, s); ok && binding.rule == s {
+			binding.imageMoved = retained.digest != pin.Image || retained.size != pin.Size
+			ctx = context.WithValue(ctx, ruleSubjectKey{}, binding)
+		}
 	}
 	out := p.afterMetaPreparation(p.legacyOperationExplained(ctx, f, revision, s, req, p.now()), preparationErr)
 	p.logHostBindingMismatch(ctx, s, req, out)

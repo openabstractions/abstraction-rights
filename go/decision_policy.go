@@ -181,11 +181,16 @@ type DecisionPolicy struct {
 	// programs, whose peers keep their path subjects (RIGHTS-A8). Nil reads
 	// the signature of the service's own program once.
 	OwnPublisher func() (identity.Publisher, bool)
-	// NewImageKeepsRules, when set before sharing, is asked once per re-pin
-	// of an unsigned program's path (image_pins.go): yes keeps every rule
-	// of the path, permits and Blocks, for the new image, as a same-signer
-	// update does. Nil answers no.
-	NewImageKeepsRules func(program string) bool
+	// StagedImage, when set before sharing, returns the SHA-256 digest (with
+	// or without the "sha256:" prefix) OpenAbstractions staged for subject's
+	// program in its own accepted update, or "" when none does. Assign before
+	// sharing; the callback must be safe under the policy CAS and acquire no
+	// directory/RPC locks.
+	StagedImage func(subject wire.Subject) string
+	// AskChangedProgram, when set before sharing, admits the person's one
+	// review of a changed image at subject's path that AppContinues refused.
+	// It runs without the policy CAS held and must not edit the policy.
+	AskChangedProgram func(ctx context.Context, subject wire.Subject, approved string, now AppImage) bool
 	// Audit receives every rights change before it commits (RIGHTS-R28). Load
 	// sets the file log beside the state file; a host may replace it before
 	// sharing, and nil records nothing.
@@ -323,7 +328,7 @@ func NormalizeDecisionSubject(s wire.Subject) (wire.Subject, error) {
 		return s, nil
 	}
 	// A publisher subject (RIGHTS-A8) is a name in its one spelling.
-	if strings.HasPrefix(s.Program, identity.PublisherSubjectPrefix) {
+	if identity.IsPublisherSubject(s.Program) {
 		if !boundedDecisionString(s.Account, 128) || !boundedDecisionString(s.Program, 4096) || !identity.ValidPublisherSubject(s.Program) {
 			return wire.Subject{}, errors.New("rights: invalid publisher subject")
 		}
@@ -394,7 +399,7 @@ func sameSubjectPrograms(a, b string) bool {
 	if strings.HasPrefix(a, identity.BoxSubjectPrefix) || strings.HasPrefix(b, identity.BoxSubjectPrefix) {
 		return identity.ValidBoxSubject(a) && a == b
 	}
-	if strings.HasPrefix(a, identity.PublisherSubjectPrefix) || strings.HasPrefix(b, identity.PublisherSubjectPrefix) {
+	if identity.IsPublisherSubject(a) || identity.IsPublisherSubject(b) {
 		return identity.ValidPublisherSubject(a) && a == b
 	}
 	if strings.HasPrefix(a, remote.SubjectPrefix) || strings.HasPrefix(b, remote.SubjectPrefix) {
@@ -414,7 +419,7 @@ func normalizeActor(s wire.Subject) (wire.Subject, error) {
 	if strings.HasPrefix(s.Program, identity.BoxSubjectPrefix) {
 		return wire.Subject{}, errors.New("rights: a box cannot act as native authority")
 	}
-	if strings.HasPrefix(s.Program, identity.PublisherSubjectPrefix) {
+	if identity.IsPublisherSubject(s.Program) {
 		return wire.Subject{}, errors.New("rights: a publisher subject cannot act as native authority")
 	}
 	return NormalizeDecisionSubject(s)
@@ -1163,8 +1168,20 @@ func (p *DecisionPolicy) checkedChange(edit func([]byte) ([]byte, error)) func([
 		if len(next) > MaxDecisionBytes {
 			return nil, errors.New("rights: state byte bound")
 		}
-		if _, err := p.decodeDecision(next); err != nil {
+		decoded, err := p.decodeDecision(next)
+		if err != nil {
 			return nil, err
+		}
+		if p.Definitions != nil {
+			var prev decisionFile
+			if data != nil {
+				if prev, err = p.decodeDecision(data); err != nil {
+					prev = decisionFile{}
+				}
+			}
+			if err := exclusiveConflict(p.Definitions, prev, decoded); err != nil {
+				return nil, err
+			}
 		}
 		return next, nil
 	}

@@ -43,6 +43,17 @@ func revisionContent(f decisionFile) decisionFile {
 	f.AuditHead = nil
 	return f
 }
+
+// policyRevisionContent is the part of the decision state a policy revision
+// covers. An unsigned program's image pin is runtime evidence: recording it
+// alone changes no rule, so an edit based on the revision before it still
+// applies. A pin move that drops the path's permits changes the rules and
+// moves the revision.
+func policyRevisionContent(f decisionFile) decisionFile {
+	f = revisionContent(f)
+	f.ImagePins = nil
+	return f
+}
 func (p *DecisionPolicy) configuration(label string) string {
 	data, _ := json.Marshal(struct {
 		Label                                          string

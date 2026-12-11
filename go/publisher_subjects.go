@@ -29,14 +29,14 @@ import (
 
 // publisherSubject reports a subject whose program is a publisher subject.
 func publisherSubject(s wire.Subject) bool {
-	return strings.HasPrefix(s.Program, identity.PublisherSubjectPrefix) && identity.ValidPublisherSubject(s.Program)
+	return identity.IsPublisherSubject(s.Program) && identity.ValidPublisherSubject(s.Program)
 }
 
 // nativePathSubject reports a subject whose program is a plain absolute
 // path: the one kind a publisher subject replaces.
 func nativePathSubject(s wire.Subject) bool {
 	return filepath.IsAbs(s.Program) && !strings.HasPrefix(s.Program, identity.PackagedProgramPrefix) &&
-		!strings.HasPrefix(s.Program, identity.BoxSubjectPrefix) && !strings.HasPrefix(s.Program, identity.PublisherSubjectPrefix)
+		!strings.HasPrefix(s.Program, identity.BoxSubjectPrefix) && !identity.IsPublisherSubject(s.Program)
 }
 
 // maxRememberedPublishers bounds the proven bindings a policy remembers.
@@ -136,7 +136,7 @@ func (p *DecisionPolicy) ownPublisher() (identity.Publisher, bool) {
 // samePublisher compares the publisher half of two publishers.
 func samePublisher(a, b identity.Publisher) bool {
 	return a.Organization == b.Organization && a.CommonName == b.CommonName && a.Country == b.Country &&
-		a.SerialNumber == b.SerialNumber && a.Jurisdiction == b.Jurisdiction && a.Team == b.Team
+		a.SerialNumber == b.SerialNumber && a.Jurisdiction == b.Jurisdiction && a.Team == b.Team && a.Dev == b.Dev
 }
 
 // peerPublisher is the publisher subject peer proves, false for a peer that
@@ -212,14 +212,16 @@ func (p *DecisionPolicy) publisherRuleSubject(ctx context.Context, s wire.Subjec
 	}
 	publisher, ok := p.publisherFor(ctx, s)
 	if !ok {
-		// A kept binding decides as a proven publisher does: rules the
-		// person wrote on the path since, Blocks included, convert first.
-		bound, kept := p.developerKeepsBinding(ctx, s)
-		if !kept {
-			binding.publisherUnproved = true
-			return p.observePublisherHold(binding)
+		f, _, err := p.readDecisionAdmitted(context.WithValue(ctx, unloggedReadKey{}, true))
+		if err == nil {
+			if bound, found := publisherBound(f, s); found && p.boundImageContinues(ctx, s, f, bound) {
+				target := wire.Subject{Account: s.Account, Program: bound.Program}
+				binding.publisher, binding.rule = target, target
+				return binding
+			}
 		}
-		publisher = bound.Program
+		binding.publisherUnproved = true
+		return p.observePublisherHold(binding)
 	}
 	target := wire.Subject{Account: s.Account, Program: publisher}
 	binding.publisher = target
@@ -266,6 +268,32 @@ func (p *DecisionPolicy) publisherRuleSubject(ctx context.Context, s wire.Subjec
 	}
 	binding.rule = target
 	return binding
+}
+
+// boundImageContinues reports whether an unsigned image running at a path
+// bound to a publisher continues under AppContinues: it may then read that
+// publisher's rules by its binding.
+func (p *DecisionPolicy) boundImageContinues(ctx context.Context, s wire.Subject, f decisionFile, bound wire.Subject) bool {
+	peer := BoundPeer(ctx)
+	if peer != nil {
+		subject, err := enforce.SubjectFromPeer(peer)
+		if err != nil {
+			peer = nil
+		} else if n, err := NormalizeDecisionSubject(subject); err != nil || n != s {
+			peer = nil
+		}
+	}
+	// A publisher's rules need the running process as evidence: the file at
+	// the path shows what is on disk, and another image may still run.
+	if peer == nil {
+		return false
+	}
+	observed, ok := p.observation(peer, s.Program)
+	if !ok || observed.unavailable {
+		return false
+	}
+	pin, _ := imagePinOf(f, s)
+	return AppContinues(AppPlace{Account: s.Account, Program: s.Program}, p.approvedImage(f, s, pin), p.currentAppImage(s, observed)) == AppContinuesAccepted
 }
 
 type ruleSubjectKey struct{}
@@ -599,34 +627,4 @@ func sharedFolder(folder string) bool {
 		}
 	}
 	return false
-}
-
-// developerKeepsBinding is the publisher subject whose rules still decide
-// for s when an unsigned image runs at a path a publisher took over: the peer proves s and is
-// unsigned, the path lies under the binding's install root, and the host's
-// NewImageKeepsRules vouches for the program (a developer machine, OA's
-// protected install folder, an admin-only program). Everywhere else the
-// path keeps only its own rules.
-func (p *DecisionPolicy) developerKeepsBinding(ctx context.Context, s wire.Subject) (wire.Subject, bool) {
-	if p.NewImageKeepsRules == nil {
-		return wire.Subject{}, false
-	}
-	peer := BoundPeer(ctx)
-	if peer == nil || !unsignedPeer(peer) {
-		return wire.Subject{}, false
-	}
-	if bound, err := enforce.SubjectFromPeer(peer); err != nil {
-		return wire.Subject{}, false
-	} else if n, err := NormalizeDecisionSubject(bound); err != nil || n != s {
-		return wire.Subject{}, false
-	}
-	f, _, err := p.readDecisionAdmitted(ctx)
-	if err != nil {
-		return wire.Subject{}, false
-	}
-	bound, ok := publisherBound(f, s)
-	if !ok || !installedUnder(f, s, bound.Program) || !p.NewImageKeepsRules(s.Program) {
-		return wire.Subject{}, false
-	}
-	return bound, true
 }

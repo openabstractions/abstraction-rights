@@ -217,9 +217,8 @@ func (p *DecisionPolicy) ensureRules(ctx context.Context, rules, sources []wire.
 			if err == nil {
 				binding, err = p.runtimeHostBinding(f, rule.Resource, permit, supplied)
 			}
-			var pin imagePin
 			if err == nil && fromConnect {
-				pin, err = p.carriedConnectPin(f, carried[i].Subject, s)
+				err = carriedConnectTarget(f, carried[i].Subject, s)
 			}
 			if err != nil {
 				refusedInside = append(refusedInside, fmt.Errorf("rights: rule %s on %s for %s: %w", rule.Action, rule.Resource, s.Program, err))
@@ -237,9 +236,6 @@ func (p *DecisionPolicy) ensureRules(ctx context.Context, rules, sources []wire.
 			}
 			written[i] = true
 			if changed && fromConnect {
-				if pin.Image != "" {
-					setImagePin(&f, pin)
-				}
 				if moved != nil {
 					rule.Subject = s
 					movedThisSave = append(movedThisSave, MovedConnectRule{Rule: rule, Origin: change.connect})

@@ -167,7 +167,14 @@ SIGNER-PINNED-GRANTS-AUDIT and owner direction 2026-11-23 item 1. The
 caller's subject stays RIGHTS-A3's. For a caller whose subject is a plain
 path and whose bound peer proves a publisher subject (identity ID-G1), the
 check MUST look up the caller's own exact rules and typed rules and
-Blocks under `publisher:<publisher>/<product>` instead of the path:
+Blocks under `publisher:<publisher>/<product>` instead of the path. A
+program signed with a development key the machine trusts proves a
+`dev-publisher:<publisher>/<product>` subject (identity ID-G3) and is
+decided the same way under it. A development subject and a release subject
+never share rules or an image pin: moving between a development build and a
+release build asks again. An image pin names one publisher subject and
+matches that subject only. Whether the runtime's own image is OA's is the
+host's `OwnPublisher` answer, which reads the image's certificate.
 
 1. **Conversion.** At that decision, every exact rule but a meta rule, and
    every typed rule, naming the caller's path MUST move to the publisher
@@ -207,7 +214,9 @@ Blocks under `publisher:<publisher>/<product>` instead of the path:
 3. **Downgrade guard.** A program at that path signed by another
    publisher, or unsigned, decides by its own subject and finds none of the
    first publisher's rules: it reads `not_granted`, and the person is asked
-   again.
+   again, unless `AppContinues` accepts it. An unsigned image that
+   `AppContinues` accepts at a path bound to a publisher reads that
+   publisher's rules by its binding.
 4. **Exceptions.** A program signed by the deciding service's own
    publisher (OA's own programs, ruling C), a meta rule, a package family,
    a box and a remote target keep their own subjects.
@@ -270,23 +279,38 @@ SHA-256 and size of the file at the path.
    path's rules decide as RIGHTS-A3's, across restarts. A file is hashed
    again only when its `FileStamp` changes.
 3. **New image.** A check with a bound peer at a pinned path whose file is
-   another image re-pins in one locked edit with the audit cause `image`:
-   every permit of the path, exact, typed and meta, leaves, and its Blocks
-   stay. The new image receives the defaults and first-use questions of
-   any program, and the person's Allow writes a permit for it. A signed
-   image there removes the pin, and RIGHTS-A8 decides it with only the
-   Blocks to convert.
-4. **No proof.** A check without a bound peer, or whose re-pin could not be
-   saved, decides with the path's permits off while the file differs from
-   its pin, and saves nothing. Blocks decide.
+   another image asks `AppContinues`. When it accepts, the pin moves to the
+   new image in one locked edit with the audit cause `image` and every
+   permit and Block stays. Otherwise the pin stays on the old image, the
+   path's permits stay stored and switched off, and its Blocks decide. The
+   first need raises one `registry.program.review` question for the
+   program, cause `unsigned:changed`: "<App> was changed. Let it keep its
+   permissions?", with "Allow" and "Don't allow", and the folder and
+   "OpenAbstractions cannot check who made the new version" in the details.
+   Allow names the old and new digest, moves the pin and keeps every permit
+   and Block. Don't allow removes the permits, keeps Blocks, pins the new
+   image, and ends the enrollment and its chats. Another change before the
+   answer withdraws the question, and a late answer applies nothing.
+4. **No proof.** A live check needs the bound process's own image and
+   publisher; a process that gives no image, or a signature that could not
+   be read, decides with the path's permits off for that call and saves
+   nothing. A check without a bound peer also saves nothing. Blocks decide.
 5. **Limits.** A platform that examines no signature (Linux) pins nothing.
    The pin covers the program file alone, as a Windows signature does. A
    program of the same account can rewrite the rules file (RIGHTS-A8 item
    9). A runtime before 0.9.1 refuses a rules file that holds a pin, as
    RIGHTS-A8 item 8 states for a binding.
+6. **OA's own programs after an update.** Once per start, and before it
+   writes any permit, the runtime settles the pin of each of its operator
+   programs whose file an update replaced: when `AppContinues` accepts the
+   new image the pin moves and every permit and Block stays; otherwise the
+   pin stays on the old image and the changed-program question above is
+   raised, with the permits stored and switched off until answered. No
+   other program is settled this way.
 
-Held by: `go/image_pins_windows_test.go` (tag `oa_identitytest`) and
-`serve/unsigned_pin_grants_windows_test.go`.
+Held by: `go/image_pins_windows_test.go` (tag `oa_identitytest`),
+`serve/unsigned_pin_grants_windows_test.go` and
+`serve/unsigned_operator_update_windows_test.go`.
 
 ### Registered actions and policy
 

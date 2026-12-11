@@ -43,7 +43,7 @@ func validTargetSubject(s Subject) bool {
 // policy before sending a rule and checking the rule returned by the service.
 func normalizeOperatorSubject(s Subject) Subject {
 	if strings.HasPrefix(s.Program, remote.SubjectPrefix) || strings.HasPrefix(s.Program, identity.BoxSubjectPrefix) ||
-		strings.HasPrefix(s.Program, identity.PublisherSubjectPrefix) {
+		identity.IsPublisherSubject(s.Program) {
 		return s
 	}
 	s.Program = identity.NormalizeSubjectProgram(s.Program)
@@ -57,7 +57,7 @@ func samePolicyProgram(a, b string) bool {
 	if strings.HasPrefix(a, identity.BoxSubjectPrefix) || strings.HasPrefix(b, identity.BoxSubjectPrefix) {
 		return identity.ValidBoxSubject(a) && a == b
 	}
-	if strings.HasPrefix(a, identity.PublisherSubjectPrefix) || strings.HasPrefix(b, identity.PublisherSubjectPrefix) {
+	if identity.IsPublisherSubject(a) || identity.IsPublisherSubject(b) {
 		return identity.ValidPublisherSubject(a) && a == b
 	}
 	return identity.SameSubjectProgram(a, b)

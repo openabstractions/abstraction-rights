@@ -294,7 +294,15 @@ func TestRevisionMinimumTenRefusesRollbackFive(t *testing.T) {
 		t.Fatal(e)
 	}
 	subject := wire.Subject{Account: p.native.Account, Program: "remote:" + strings.Repeat("a", 64)}
+	// The fixture writes outside the policy. Wait-free folder notifications can
+	// arrive later, so explicitly invalidate the old read before taking the minimum.
+	if err := p.CheckState(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	observed := p.DecideForAtLeastRevisionContext(context.Background(), subject, "test/read", "item", "")
+	if _, _, n, ok := parseRevisionObservation(observed.ObservedRevision); !ok || n != 10 {
+		t.Fatalf("expected to observe revision ten: %+v", observed)
+	}
 	f.Order = &decisionOrder{Epoch: f.Order.Epoch, Sequence: 5}
 	data, _ = json.Marshal(f)
 	if e = os.WriteFile(path, data, 0600); e != nil {
@@ -316,6 +324,9 @@ func TestRevisionMinimumTenRefusesRollbackFive(t *testing.T) {
 	data, _ = json.Marshal(f)
 	if e = os.WriteFile(path, data, 0600); e != nil {
 		t.Fatal(e)
+	}
+	if err := q.CheckState(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	d = q.DecideForAtLeastRevisionContext(context.Background(), subject, "test/read", "item", observed.ObservedRevision)
 	if d.Decision.Outcome != wire.DecisionOutcomeUnavailable {
