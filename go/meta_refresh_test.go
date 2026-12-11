@@ -65,7 +65,7 @@ func TestMetaRefreshEndsWithItsCaller(t *testing.T) {
 
 func TestMetaRefreshExhaustionPreventsHolderEffect(t *testing.T) {
 	f := newMetaFixture(t)
-	f.enroll(t, MetaRuleLapse)
+	f.enroll(t, 0)
 	before, err := os.ReadFile(f.p.path)
 	if err != nil {
 		t.Fatal(err)

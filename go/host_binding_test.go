@@ -401,7 +401,7 @@ func TestEnsureAndResponderWriteCurrentHostBinding(t *testing.T) {
 			t.Fatal(done, err)
 		}
 	}
-	f.enroll(t, MetaRuleLapse)
+	f.enroll(t, 0)
 	result, err := p.ChangeRulesUnderAnswerContext(t.Context(), f.holder, f.appC, []string{decisionAction}, "host:x", "allowed by enrolled responder", operatorQ1, authorize)
 	if err != nil || result.Outcome != wire.PolicyEditOutcomeApplied {
 		t.Fatal(result, err)

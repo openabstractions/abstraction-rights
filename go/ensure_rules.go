@@ -35,6 +35,42 @@ func (p *DecisionPolicy) EnsureRules(ctx context.Context, rules []wire.PolicyRul
 // successfully. It may consult the receipt store and must never call the
 // policy or its observers. Excluded targets still report an existing rule.
 func (p *DecisionPolicy) EnsureRulesExcept(ctx context.Context, rules []wire.PolicyRule, edit RuleEdit, authorize func() error, except func(wire.PolicyRule) bool) ([]bool, error) {
+	return p.ensureRules(ctx, rules, nil, edit, authorize, except, nil, nil)
+}
+
+// EnsureRulesFrom is EnsureRules where each rules[i] carries sources[i]: it is
+// written only while sources[i]'s subject still holds a permanent rule with
+// the same action, resource and permit in the state the edit changes. A
+// source the person removed or changed since the caller read it leaves its
+// target unwritten, with done false. Exact is refused.
+func (p *DecisionPolicy) EnsureRulesFrom(ctx context.Context, sources, rules []wire.PolicyRule, edit RuleEdit, authorize func() error) ([]bool, error) {
+	if len(sources) != len(rules) || edit.Exact {
+		return make([]bool, len(rules)), errors.New("rights: invalid edit for carried rules")
+	}
+	return p.ensureRules(ctx, rules, sources, edit, authorize, nil, nil, nil)
+}
+
+// MovedConnectRule identifies a committed destination from a verified
+// installation move, for the runtime's Activity record.
+type MovedConnectRule struct {
+	Rule   wire.PolicyRule
+	Origin string
+}
+
+// EnsureRulesFromMove carries rules after the runtime has verified the OA
+// installation move. A bound host permit carries only with Connect
+// provenance and its original live host binding. The destination keeps
+// any rule it already has.
+func (p *DecisionPolicy) EnsureRulesFromMove(ctx context.Context, sources, rules []wire.PolicyRule, edit RuleEdit, authorize func() error) ([]bool, []MovedConnectRule, error) {
+	if len(sources) != len(rules) || edit.Exact {
+		return make([]bool, len(rules)), nil, errors.New("rights: invalid installation move")
+	}
+	var moved []MovedConnectRule
+	done, err := p.ensureRules(ctx, rules, sources, edit, authorize, nil, nil, &moved)
+	return done, moved, err
+}
+
+func (p *DecisionPolicy) ensureRules(ctx context.Context, rules, sources []wire.PolicyRule, edit RuleEdit, authorize func() error, except func(wire.PolicyRule) bool, connect *connectRuleEdit, moved *[]MovedConnectRule) ([]bool, error) {
 	done := make([]bool, len(rules))
 	work, admissionErr := p.beginDecisionEdit(ctx)
 	if admissionErr != nil {
@@ -67,8 +103,9 @@ func (p *DecisionPolicy) EnsureRulesExcept(ctx context.Context, rules []wire.Pol
 		if err == nil && !ValidDecisionQuery(rule.Action, rule.Resource) {
 			err = errors.New("invalid exact rule")
 		}
-		if err == nil {
-			err = validMetaEdit(rule.Action, rule.Resource, &permit, 0)
+		if err == nil && permit && IsMetaRule(rule.Action, rule.Resource) {
+			// The person grants answering rights through the enrollment.
+			err = ErrMetaRuleWrittenOnce
 		}
 		if err == nil && permit {
 			ctx, err = p.prepareMetaOperation(ctx, rule.Action, rule.Resource)
@@ -89,13 +126,14 @@ func (p *DecisionPolicy) EnsureRulesExcept(ctx context.Context, rules []wire.Pol
 		subjects[i] = s
 	}
 	if edit.Exact {
-		return p.ensureRulesAddOnly(ctx, work, rules, subjects, guards, by, edit, authorize, except)
+		return p.ensureRulesAddOnly(ctx, work, rules, subjects, guards, by, edit, authorize, except, connect)
 	}
 	var written []bool
+	var movedThisSave []MovedConnectRule
 	var refusedInside []error
 	noWrite := errors.New("rights: rules written once without write")
 	err = work.save(ctx, func(data []byte) ([]byte, error) {
-		written, refusedInside = make([]bool, len(rules)), nil
+		written, refusedInside, movedThisSave = make([]bool, len(rules)), nil, nil
 		if err := authorize(); err != nil {
 			return nil, err
 		}
@@ -125,12 +163,28 @@ func (p *DecisionPolicy) EnsureRulesExcept(ctx context.Context, rules []wire.Pol
 		// Classify the whole batch against the same state. An insertion
 		// can prune expired rules, including rules on later targets.
 		pending := make([]int, 0, len(rules))
+		var carried []decisionRule
+		if sources != nil {
+			carried = make([]decisionRule, len(rules))
+		}
 		for i, rule := range rules {
 			if guards[i] == nil {
 				continue
 			}
 			rule.Subject = subjects[i]
 			excluded := except != nil && except(rule)
+			if sources != nil {
+				source, holds := sourceHolds(sources[i], findRule)
+				excluded = excluded || !holds
+				if moved != nil && source.HostBinding != "" && source.Connect == "" {
+					excluded = true
+				}
+				if holds && source.Connect != "" && (moved != nil && source.Subject != sources[i].Subject || by.Account != rule.Subject.Account || source.Subject.Account != rule.Subject.Account || source.Action != rule.Action ||
+					source.Resource != rule.Resource || source.Permit != rule.Permit || !nativePathSubject(rule.Subject) && !publisherSubject(rule.Subject)) {
+					return nil, errors.New("rights: invalid target for carried Connect rule")
+				}
+				carried[i] = source
+			}
 			if prior, found := findRule(rule.Subject, rule.Action, rule.Resource); found {
 				markPrior(i, prior)
 			} else if !excluded {
@@ -154,19 +208,43 @@ func (p *DecisionPolicy) EnsureRulesExcept(ctx context.Context, rules []wire.Pol
 			if err == nil && !slices.Contains(catalogue, rule.Action) {
 				err = ErrUnknownRight
 			}
+			supplied := edit.HostBinding
+			fromConnect := carried != nil && carried[i].Connect != ""
+			if fromConnect && carried[i].HostBinding != "" {
+				supplied = carried[i].HostBinding
+			}
 			binding := ""
 			if err == nil {
-				binding, err = p.runtimeHostBinding(f, rule.Resource, permit, edit.HostBinding)
+				binding, err = p.runtimeHostBinding(f, rule.Resource, permit, supplied)
+			}
+			var pin imagePin
+			if err == nil && fromConnect {
+				pin, err = p.carriedConnectPin(f, carried[i].Subject, s)
 			}
 			if err != nil {
 				refusedInside = append(refusedInside, fmt.Errorf("rights: rule %s on %s for %s: %w", rule.Action, rule.Resource, s.Program, err))
 				continue
 			}
-			changed, err := applyDecisionRule(&f, s, rule.Action, rule.Resource, ruleChange{permit: &permit, by: by, at: now, why: edit.Why, hostBinding: binding})
+			change := ruleChange{permit: &permit, by: by, at: now, why: edit.Why, hostBinding: binding}
+			if fromConnect {
+				change.connect = carried[i].Connect
+				change.connectSlot = carried[i].ConnectSlot
+				change.why = "connect"
+			}
+			changed, err := applyDecisionRule(&f, s, rule.Action, rule.Resource, change)
 			if err != nil {
 				return nil, err
 			}
 			written[i] = true
+			if changed && fromConnect {
+				if pin.Image != "" {
+					setImagePin(&f, pin)
+				}
+				if moved != nil {
+					rule.Subject = s
+					movedThisSave = append(movedThisSave, MovedConnectRule{Rule: rule, Origin: change.connect})
+				}
+			}
 			changedAny = changedAny || changed
 		}
 		if !changedAny {
@@ -179,15 +257,22 @@ func (p *DecisionPolicy) EnsureRulesExcept(ctx context.Context, rules []wire.Pol
 		return done, err
 	}
 	copy(done, written)
+	if moved != nil {
+		*moved = movedThisSave
+	}
 	return done, errors.Join(append(refused, refusedInside...)...)
 }
 
 // ensureRulesAddOnly evaluates and appends against the same locked state.
 // A successful no-op can report saved rules; a failed change reports none.
-func (p *DecisionPolicy) ensureRulesAddOnly(ctx context.Context, work *decisionEditAdmission, rules []wire.PolicyRule, subjects []wire.Subject, guards []func() error, by wire.Subject, edit RuleEdit, authorize func() error, except func(wire.PolicyRule) bool) ([]bool, error) {
+func (p *DecisionPolicy) ensureRulesAddOnly(ctx context.Context, work *decisionEditAdmission, rules []wire.PolicyRule, subjects []wire.Subject, guards []func() error, by wire.Subject, edit RuleEdit, authorize func() error, except func(wire.PolicyRule) bool, connect *connectRuleEdit) ([]bool, error) {
 	done := make([]bool, len(rules))
 	noWrite := errors.New("rights: no add-only rules to write")
-	err := work.save(ctx, func(data []byte) ([]byte, error) {
+	editState := func(data []byte) ([]byte, error) {
+		clear(done)
+		if connect != nil {
+			connect.written = nil
+		}
 		if err := authorize(); err != nil {
 			return nil, err
 		}
@@ -197,6 +282,23 @@ func (p *DecisionPolicy) ensureRulesAddOnly(ctx context.Context, work *decisionE
 		f, err := p.decodeDecision(data)
 		if err != nil {
 			return nil, err
+		}
+		if connect != nil {
+			connect.base = 0
+			if connect.extend {
+				held, last := connectSlots(f, connect.source)
+				if held < connect.held {
+					return nil, ErrConnectWithdrawn
+				}
+				connect.base = last
+			} else if !connect.migrate && slices.Contains(f.AppliedConnects, connect.source) {
+				return nil, noWrite
+			}
+			if connect.migrate && slices.ContainsFunc(f.MigratedConnects, func(source string) bool {
+				return connectApp(source) == connectApp(connect.source)
+			}) {
+				return nil, noWrite
+			}
 		}
 		before, err := json.Marshal(f)
 		if err != nil {
@@ -209,6 +311,7 @@ func (p *DecisionPolicy) ensureRulesAddOnly(ctx context.Context, work *decisionE
 		key := keyOnce()
 		at := stamp(p.now())
 		var added []decisionRule
+		var addedPins []imagePin
 		for i, rule := range rules {
 			rule.Subject = subjects[i]
 			if err := guards[i](); err != nil {
@@ -240,8 +343,24 @@ func (p *DecisionPolicy) ensureRulesAddOnly(ctx context.Context, work *decisionE
 				}
 				continue
 			}
-			if excluded || p.addOnlyOverlap(f, rule) {
+			if excluded || connect == nil && p.addOnlyOverlap(f, rule) {
 				continue
+			}
+			var source string
+			var slot uint8
+			if connect != nil {
+				pin, ok := p.canWriteConnectRule(ctx, f, rule, connect.programs[i], connect.migrate, at)
+				if !ok {
+					continue
+				}
+				if int(connect.base)+len(added) >= MaxConnectRules {
+					return nil, errors.New("rights: Connect exceeds the batch bound")
+				}
+				if pin.Image != "" && !slices.Contains(addedPins, pin) {
+					addedPins = append(addedPins, pin)
+				}
+				source = connect.source
+				slot = connect.base + uint8(len(added)+1)
 			}
 			if len(f.Rules)+len(f.SelectorRules)+len(added) >= MaxDecisionRules {
 				return nil, errors.New("rights: rule capacity reached")
@@ -252,11 +371,11 @@ func (p *DecisionPolicy) ensureRulesAddOnly(ctx context.Context, work *decisionE
 			}
 			added = append(added, decisionRule{
 				Subject: rule.Subject, Action: rule.Action, Resource: rule.Resource,
-				Permit: rule.Permit, SetBy: by, SetAt: at, Why: edit.Why, HostBinding: binding,
+				Permit: rule.Permit, SetBy: by, SetAt: at, Why: edit.Why, HostBinding: binding, Connect: source, ConnectSlot: slot,
 			})
 			done[i] = true
 		}
-		if len(added) == 0 {
+		if len(added) == 0 && (connect == nil || !connect.migrate) {
 			return nil, noWrite
 		}
 		previousRules := f.Rules
@@ -280,9 +399,34 @@ func (p *DecisionPolicy) ensureRulesAddOnly(ctx context.Context, work *decisionE
 		if err != nil || !bytes.Equal(unchanged, before) {
 			return nil, errors.New("rights: add-only edit changed saved decision state")
 		}
+		if len(f.ImagePins)+len(addedPins) > MaxImagePins {
+			return nil, errors.New("rights: Connect image pin capacity reached")
+		}
+		for _, pin := range addedPins {
+			setImagePin(&f, pin)
+		}
+		if connect != nil {
+			receipts := &f.AppliedConnects
+			if connect.migrate {
+				receipts = &f.MigratedConnects
+			}
+			if err := recordAppliedConnect(receipts, connect.source); err != nil {
+				return nil, err
+			}
+			for _, r := range added {
+				connect.written = append(connect.written, publicRule(r))
+			}
+		}
 		f.Profile = DecisionProfile
 		return json.Marshal(f)
-	})
+	}
+	save := func() error { return work.save(ctx, editState) }
+	var err error
+	if connect != nil && connect.hold != nil {
+		err = connect.hold(save)
+	} else {
+		err = save()
+	}
 	if err != nil && !errors.Is(err, noWrite) {
 		clear(done)
 		return done, err
@@ -319,4 +463,14 @@ func (p *DecisionPolicy) addOnlyOverlap(f decisionFile, rule wire.PolicyRule) bo
 		}
 	}
 	return false
+}
+
+// sourceHolds returns the live permanent rule with this exact action, resource and permit.
+func sourceHolds(source wire.PolicyRule, find func(wire.Subject, string, string) (decisionRule, bool)) (decisionRule, bool) {
+	s, err := NormalizeDecisionSubject(source.Subject)
+	if err != nil {
+		return decisionRule{}, false
+	}
+	rule, found := find(s, source.Action, source.Resource)
+	return rule, found && rule.Permit == source.Permit && rule.Expires == ""
 }

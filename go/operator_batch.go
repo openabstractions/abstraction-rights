@@ -71,7 +71,7 @@ func (p *DecisionPolicy) changeRulesBounded(ctx context.Context, work *decisionE
 			return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeInvalid}, e
 		}
 		if e != nil || s.Account != base.Account || !sameSubjectPrograms(s.Program, base.Program) || !pairing && !providerSetup && !fanout && rules[i].Resource != rules[0].Resource || rules[i].Permit != *edit.Permit ||
-			!ValidDecisionQuery(rules[i].Action, rules[i].Resource) || (edit.QuestionID != "" && IsMetaRule(rules[i].Action, rules[i].Resource)) || validMetaEdit(rules[i].Action, rules[i].Resource, edit.Permit, edit.TTL) != nil {
+			!ValidDecisionQuery(rules[i].Action, rules[i].Resource) || (edit.QuestionID != "" && IsMetaRule(rules[i].Action, rules[i].Resource)) {
 			return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeInvalid}, nil
 		}
 		if *edit.Permit {

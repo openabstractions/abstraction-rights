@@ -87,7 +87,10 @@ func (p *DecisionPolicy) UseIntegrityRecord(path string) {
 // CheckIntegrity compares the decision state with its audit under the state
 // file's lock, so OA's own edit, which appends before it saves, is never
 // half seen. A new mismatch is saved as due; a match advances the baseline.
-// A missing or unreadable state is left to the decision rules' own refusal.
+// A valid state with neither, such as 0.8's before its first audited edit,
+// still creates an absent record: OA repairs its own record, and the record
+// shows the account has saved permissions. A missing or unreadable state is
+// left to the decision rules' own refusal.
 func (p *DecisionPolicy) CheckIntegrity(ctx context.Context) error {
 	if p.integrityPath == "" {
 		return nil
@@ -101,7 +104,7 @@ func (p *DecisionPolicy) CheckIntegrity(ctx context.Context) error {
 			return nil, err
 		}
 		mismatch, matched, err := integrityOf(cur, AuditPathFor(p.path), decodeIntegrity(data).Head)
-		if err != nil || mismatch == nil && matched == nil {
+		if err != nil || mismatch == nil && matched == nil && data != nil {
 			return cur, err
 		}
 		return cur, noteIntegrity(ctx, p.integrityPath, matched, mismatch)
@@ -168,8 +171,9 @@ func decodeIntegrity(data []byte) integrityRecord {
 	return record
 }
 
-// noteIntegrity saves a matched baseline or a new due mismatch. Nothing
-// already due or reported is saved again.
+// noteIntegrity saves a matched baseline or a new due mismatch, and creates
+// an absent record with neither. Nothing already due or reported is saved
+// again.
 func noteIntegrity(ctx context.Context, path string, matched *AuditHead, mismatch *IntegrityMismatch) error {
 	return cas.ChangeLimitContext(ctx, path, maxIntegrityRecord, func(cur []byte) ([]byte, error) {
 		record := decodeIntegrity(cur)
@@ -181,11 +185,47 @@ func noteIntegrity(ctx context.Context, path string, matched *AuditHead, mismatc
 			}
 		case matched != nil && (record.Head == nil || *record.Head != *matched):
 			record.Head = matched
-		default:
+		case cur != nil:
 			return cur, nil
 		}
 		return json.Marshal(record)
 	})
+}
+
+// IntegrityAtOrBefore reports whether the integrity record at recordPath and
+// the audit at auditPath have seen nothing newer than the decision state saved
+// at statePath, such as a factory reset's backup of the policy. The audit's
+// last entry must be that state's audit head, so any audited edit after it
+// ends the proof at once, and the record's baseline must be at or before that
+// head. A state saved before the audit, as 0.8's was, qualifies when the
+// record has no baseline and the audit has no entries. A file that cannot be
+// read, or a record OA did not write, proves nothing.
+func IntegrityAtOrBefore(ctx context.Context, recordPath, statePath, auditPath string) bool {
+	data, err := cas.ReadLimitContext(ctx, recordPath, maxIntegrityRecord)
+	var record integrityRecord
+	if err != nil || data == nil || json.Unmarshal(data, &record) != nil || record.Profile != IntegrityRecordProfile || !validAuditHead(record.Head) {
+		return false
+	}
+	state, err := cas.ReadLimitContext(ctx, statePath, MaxDecisionBytes)
+	var f decisionFile
+	if err != nil || state == nil || json.Unmarshal(state, &f) != nil || !validAuditHead(f.AuditHead) || ctx.Err() != nil {
+		return false
+	}
+	v, err := VerifyAuditLog(auditPath)
+	if err != nil {
+		return false
+	}
+	if f.AuditHead == nil {
+		return record.Head == nil && len(v.Entries) == 0
+	}
+	if record.Head == nil || len(v.Entries) == 0 {
+		return false
+	}
+	last := v.Entries[len(v.Entries)-1]
+	if last.Seq != f.AuditHead.Seq || last.Hash != f.AuditHead.Hash {
+		return false
+	}
+	return record.Head.Seq < f.AuditHead.Seq || *record.Head == *f.AuditHead
 }
 
 // DueMismatches lists the mismatches saved and not yet reported, oldest first.

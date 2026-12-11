@@ -25,14 +25,14 @@ func TestMetaRuleDecisionCostAmongHundredRules(t *testing.T) {
 	}
 	now := time.Now()
 	rules := []decisionRule{{Subject: holder, Action: MetaAnswerAction, Resource: MetaScopeApps, Permit: true,
-		SetBy: holder, SetAt: stamp(now), Expires: stamp(now.Add(MetaRuleLapse))}}
+		SetBy: holder, SetAt: stamp(now)}}
 	for i := range costRules {
 		program := filepath.Join(dir, "program"+strings.Repeat("x", i%7)+string(rune('a'+i%26))+string(rune('a'+i/26))+".exe")
 		if err := os.WriteFile(program, []byte(program), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		rules = append(rules, decisionRule{Subject: wire.Subject{Account: "test-account", Program: program}, Action: decisionAction,
-			Resource: "output:image", Permit: true, SetBy: holder, SetAt: stamp(now), Expires: stamp(now.Add(MetaRuleLapse))})
+			Resource: "output:image", Permit: true, SetBy: holder, SetAt: stamp(now)})
 	}
 	slices.SortFunc(rules, func(a, b decisionRule) int { return strings.Compare(ruleKey(a), ruleKey(b)) })
 	data, err := json.Marshal(decisionFile{Profile: DecisionProfile, Rules: rules})

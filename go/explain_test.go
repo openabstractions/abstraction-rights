@@ -14,7 +14,7 @@ func TestQuietMetaDecisionRechecksCurrentHolder(t *testing.T) {
 	ctx := context.Background()
 	for _, enrolled := range []bool{false, true} {
 		if enrolled {
-			f.enroll(t, MetaRuleLapse)
+			f.enroll(t, 0)
 		}
 		for _, unavailable := range []bool{false, true} {
 			f.p.MetaHolder = func(wire.Subject) error {
@@ -52,7 +52,7 @@ func TestQuietMetaDecisionRechecksCurrentHolder(t *testing.T) {
 func TestMetaPermitUnavailableAndRechecksInsideMutation(t *testing.T) {
 	f := newMetaFixture(t)
 	permit := true
-	edit := RuleEdit{Permit: &permit, By: f.panel, TTL: MetaRuleLapse}
+	edit := RuleEdit{Permit: &permit, By: f.panel, TTL: 0}
 	f.p.MetaHolder = func(wire.Subject) error { return ErrMetaHolderUnavailable }
 	got, err := f.p.ChangeRule(f.revision(t), f.holder, MetaAnswerAction, MetaScopeApps, edit, func() error { return nil })
 	if got.Outcome != wire.PolicyEditOutcomeUnavailable || !errors.Is(err, ErrMetaHolderUnavailable) {
@@ -87,7 +87,7 @@ func TestMetaHolderPreparationOperationScopeCancellationAndReentry(t *testing.T)
 		t.Fatal(err)
 	}
 	permit := true
-	got, err := f.p.ChangeRuleContext(ctx, f.revision(t), f.holder, MetaAnswerAction, MetaScopeApps, RuleEdit{Permit: &permit, By: f.panel, TTL: MetaRuleLapse}, func() error {
+	got, err := f.p.ChangeRuleContext(ctx, f.revision(t), f.holder, MetaAnswerAction, MetaScopeApps, RuleEdit{Permit: &permit, By: f.panel, TTL: 0}, func() error {
 		// This is the real policy CAS callback. Its nested quiet evaluation
 		// must use the prepared facts, acquiring no outer source locks.
 		if _, err := f.p.prepareMetaOperation(ctx, MetaAnswerAction, MetaScopeApps); err != nil {
@@ -145,7 +145,7 @@ func TestQuietRefreshFailurePreservesEstablishedRefusals(t *testing.T) {
 				}
 			}
 			if scenario == "permit" {
-				f.enroll(t, MetaRuleLapse)
+				f.enroll(t, 0)
 			}
 			if scenario == "unknown" {
 				var err error

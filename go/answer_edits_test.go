@@ -23,7 +23,7 @@ func TestUndoRemovesOnlyThisAnswersStillCurrentPairedEffects(t *testing.T) {
 	if err := f.p.RegisterAction(pairedWrite); err != nil {
 		t.Fatal(err)
 	}
-	f.enroll(t, MetaRuleLapse)
+	f.enroll(t, 0)
 	answerGrant(t, f, f.appA, pairedWrite, "Q1")
 	answerGrant(t, f, f.appA, decisionAction, "Q1")
 	// Q1's write ends; Q2 creates a new write at the fixed service time,
@@ -56,7 +56,7 @@ func TestUndoPreservesReplacementAndFixedClockABA(t *testing.T) {
 	if err := f.p.RegisterAction(pairedWrite); err != nil {
 		t.Fatal(err)
 	}
-	f.enroll(t, MetaRuleLapse)
+	f.enroll(t, 0)
 	answerGrant(t, f, f.appA, pairedWrite, "Q1")
 	answerGrant(t, f, f.appA, decisionAction, "Q1")
 	oldRevision := f.revision(t)
@@ -95,7 +95,7 @@ func TestUndoPreservesReplacementAndFixedClockABA(t *testing.T) {
 
 func TestStopDefaultKeepsStampedGrantAndOptionalCleanupPreservesBlocks(t *testing.T) {
 	f := newMetaFixture(t)
-	f.enroll(t, MetaRuleLapse)
+	f.enroll(t, 0)
 	answerGrant(t, f, f.appA, decisionAction, "Q1")
 	permit, deny := true, false
 	if _, err := f.p.ChangeRule(f.revision(t), f.appC, decisionAction, "output:image", RuleEdit{Permit: &permit, By: f.panel}, func() error { return nil }); err != nil {
@@ -104,7 +104,7 @@ func TestStopDefaultKeepsStampedGrantAndOptionalCleanupPreservesBlocks(t *testin
 	if _, err := f.p.ChangeRule(f.revision(t), f.appC, decisionAction, "input:image", RuleEdit{Permit: &deny, By: f.holder}, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.p.ChangeRule(f.revision(t), f.appB, MetaAnswerAction, MetaScopeApps, RuleEdit{Permit: &permit, By: f.panel, TTL: MetaRuleLapse}, func() error { return nil }); err != nil {
+	if _, err := f.p.ChangeRule(f.revision(t), f.appB, MetaAnswerAction, MetaScopeApps, RuleEdit{Permit: &permit, By: f.panel, TTL: 0}, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if edit, err := f.p.ChangeRuleUnderAnswer(f.appB, f.appC, decisionAction, "other", true, "", "Q-other", func() error { return nil }); err != nil || edit.Outcome != wire.PolicyEditOutcomeApplied {
@@ -133,7 +133,7 @@ func TestStopDefaultKeepsStampedGrantAndOptionalCleanupPreservesBlocks(t *testin
 
 func TestLegacyGrantWithoutQuestionIDCannotBeTargetedByUndo(t *testing.T) {
 	f := newMetaFixture(t)
-	f.enroll(t, MetaRuleLapse)
+	f.enroll(t, 0)
 	if _, err := f.answer(f.appA); err != nil {
 		t.Fatal(err)
 	}

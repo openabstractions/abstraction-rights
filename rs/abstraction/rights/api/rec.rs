@@ -964,9 +964,8 @@ pub const LEGACY_EXACT_RESOURCE_PROFILE: &str = "abstraction.rights/legacy-exact
 
 pub const RESOURCE_ACTIONS: [&str; 11] = ["abstraction.storage/content.read", "abstraction.storage/content.write", "abstraction.job/acceptance.submit", "abstraction.job/acceptance.cancel", "abstraction.config/user.replace", "abstraction.logging/history.read", "abstraction.model/lookup", "abstraction.router/inventory.read", "abstraction.router/route", "abstraction.storage/content.observe", "abstraction.storage/content.remove"];
 
-/// Deprecated native token-service request descriptor. Removal is scheduled for
-/// Train B (expected 0.9.0), W2-01a.1, under TD13/TD57's stored-state and
-/// declared outside-adopter retirement conditions. Secret/token/admin remain
+/// Deprecated native token-service request descriptor. It is kept while stored
+/// state or an outside adopter still uses it. Secret/token/admin remain
 /// credential inputs checked by the service; request text never substitutes for
 /// native peer identity. This descriptor does not replace the existing
 /// handwritten line transport.
@@ -1007,12 +1006,11 @@ pub struct HoldMetadata {
     pub since: ::std::string::String,
 }
 
-/// Deprecated native token-service response descriptor. Removal is scheduled
-/// for Train B (expected 0.9.0), W2-01a.1, under TD13/TD57's stored-state and
-/// declared outside-adopter retirement conditions. Own response fields are
-/// projected without native Seen evidence. Any nonempty code/error is refusal,
-/// including unknown codes. This is a common descriptor, not a replacement
-/// legacy Response codec or generated service client.
+/// Deprecated native token-service response descriptor. It is kept while stored
+/// state or an outside adopter still uses it. Own response fields are projected
+/// without native Seen evidence. Any nonempty code/error is refusal, including
+/// unknown codes. This is a common descriptor, not a replacement legacy
+/// Response codec or generated service client.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ResponseMetadata {
     pub code: ::std::string::String,
@@ -1048,7 +1046,7 @@ pub struct Subject {
 
 /// A point-in-time policy decision. Only permitted allows an enforcement point
 /// to proceed. denied is an explicit exact deny; not_granted has no unexpired
-/// exact rule; unknown_action is outside the current catalogue. Evaluated
+/// exact rule; unknown_action is outside the registered actions. Evaluated
 /// permitted/denied/not_granted/unknown_action decisions carry an opaque
 /// revision observed with that decision. Errors carry none. No lease, token,
 /// cached permission lifetime or human consent is conveyed.
@@ -1076,9 +1074,10 @@ pub struct RevisionDecision {
 /// <owner>/<name>; question the pending question's id; credential the
 /// credential's name; retry_after_ms the earliest useful retry in milliseconds,
 /// omitted when zero. Stop asking is denied with ask none. Current carriers
-/// include config@2, messages@1, registry@3, endpoint@2 and chat@3, declared in
-/// config.thrift, messages.thrift, registration.thrift and inference.thrift.
-/// Other services adopt it in their scheduled versions.
+/// include config@2, messages@1, registry@3, endpoint@2, chat@3 and models@1,
+/// declared in config.thrift, messages.thrift, registration.thrift,
+/// inference.thrift and models.thrift. Other services adopt it in their
+/// scheduled versions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefusalDetail {
     pub source: ::std::string::String,
@@ -1090,12 +1089,12 @@ pub struct RefusalDetail {
     pub retry_after_ms: i64,
 }
 
-/// One exact policy rule. Subject is the administrative target, never caller
-/// proof. Account is 1..128 UTF-8 bytes; program is a normalized absolute path
-/// up to 4096 bytes; action is 1..128 bytes and belongs to the current
-/// catalogue; resource is 1..1024 bytes. All strings exclude control
-/// characters. permit=false is an explicit deny; revocation removes the exact
-/// rule and restores not_granted.
+/// One exact rule. Subject is the administrative target, never caller proof.
+/// Account is 1..128 UTF-8 bytes; program is a normalized absolute path up to
+/// 4096 bytes; action is 1..128 bytes and belongs to the current catalogue;
+/// resource is 1..1024 bytes. All strings exclude control characters.
+/// permit=false is an explicit deny; revocation removes the exact rule and
+/// restores not_granted.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PolicyRule {
     pub subject: Subject,
@@ -1199,9 +1198,9 @@ pub struct CatalogEntry {
     pub registered_at: ::std::string::String,
 }
 
-/// Operator-declared description of a stable app feature. feature_app names the
-/// described app, never the grant/decision subject. app_label and description
-/// are trimmed control-free UTF-8 text of 1..128 and 1..512 bytes.
+/// An operator's description of a stable application feature. feature_app names
+/// the described app, never the grant/decision subject. app_label and
+/// description are trimmed control-free UTF-8 text of 1..128 and 1..512 bytes.
 /// declared_risk is trimmed 1..32 bytes of display metadata: routine,
 /// sensitive, administrative and unknown align existing words; unfamiliar words
 /// have unknown interpretation. Risk text changes no authorization, question
@@ -1489,8 +1488,8 @@ pub struct BatchDecision {
 /// Full key is definition.action plus definition.resource_profile.
 /// Service-owned collection/all_effect state membership and present/future
 /// meaning. Only actually served receiving selectors are advertised. Existing
-/// PermissionDefinition.first_use remains the legacy projection; new selector
-/// first use uses first_use_selectors.
+/// PermissionDefinition.first_use remains the deprecated projection; new
+/// selector first use uses first_use_selectors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SelectorPermissionDefinition {
     pub definition: PermissionDefinition,
@@ -1612,6 +1611,36 @@ pub struct SelectorEdit {
     pub revision: ::std::string::String,
     pub current: ::std::vec::Vec<SelectorRuleRecord>,
     pub bundle_origin: ::std::option::Option<BundleOrigin>,
+}
+
+/// Exact retained rule key. When supplied, origin restricts removal to the edit
+/// that wrote the rule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectorRuleKey {
+    pub subject: Subject,
+    pub selection: PermissionSelection,
+    pub origin: ::std::string::String,
+}
+
+/// One revision-guarded edit of at most 64 total rules across subjects.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SelectorRulesEdit {
+    pub expected_revision: ::std::string::String,
+    pub set: ::std::vec::Vec<SelectorRule>,
+    pub remove: ::std::vec::Vec<SelectorRuleKey>,
+    pub why: ::std::string::String,
+}
+
+/// The service assigns an origin to rules it sets. A remove whose rule has
+/// since changed counts as kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectorRulesResult {
+    pub outcome: PolicyEditOutcome,
+    pub revision: ::std::string::String,
+    pub set: i64,
+    pub removed: i64,
+    pub kept: i64,
+    pub origin: ::std::string::String,
 }
 
 /// Old exact authority plus an optional receiver-known concrete effect. Trusted
@@ -1809,6 +1838,11 @@ struct OASelectorAuthorizationCheckBatchForArguments {
 struct OASelectorAuthorizationCheckLegacyOperationForArguments {
     subject: Subject,
     request: LegacyOperationRequest,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OASelectorAuthorizationOperatorEditSelectorRulesArguments {
+    edit: SelectorRulesEdit,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -2034,6 +2068,11 @@ struct OASelectorAuthorizationCheckBatchForResult {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OASelectorAuthorizationCheckLegacyOperationForResult {
     value: Decision,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OASelectorAuthorizationOperatorEditSelectorRulesResult {
+    value: SelectorRulesResult,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3826,6 +3865,126 @@ fn enc_selector_edit(out: &mut ::std::vec::Vec<u8>, v: &SelectorEdit, depth: i32
     out.push(b'}');
 }
 
+fn enc_selector_rule_key(out: &mut ::std::vec::Vec<u8>, v: &SelectorRuleKey, depth: i32) {
+    let n = v.origin.len();
+    if n != 0 && !(1..=128).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.origin.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "subject");
+    out.extend_from_slice(b": ");
+    enc_subject(out, &v.subject, depth + 1);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "selection");
+    out.extend_from_slice(b": ");
+    enc_permission_selection(out, &v.selection, depth + 1);
+    if !v.origin.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "origin");
+        out.extend_from_slice(b": ");
+        esc(out, &v.origin);
+    }
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_selector_rules_edit(out: &mut ::std::vec::Vec<u8>, v: &SelectorRulesEdit, depth: i32) {
+    let n = v.expected_revision.len();
+    if n > 128 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.expected_revision.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.set.len();
+    if n > 64 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.remove.len();
+    if n > 64 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.why.len();
+    if n > 256 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.why.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "expected_revision");
+    out.extend_from_slice(b": ");
+    esc(out, &v.expected_revision);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "set");
+    out.extend_from_slice(b": ");
+    enc_list(out, &v.set, depth + 1, enc_selector_rule);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "remove");
+    out.extend_from_slice(b": ");
+    enc_list(out, &v.remove, depth + 1, enc_selector_rule_key);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "why");
+    out.extend_from_slice(b": ");
+    esc(out, &v.why);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_selector_rules_result(out: &mut ::std::vec::Vec<u8>, v: &SelectorRulesResult, depth: i32) {
+    let n = v.revision.len();
+    if n > 128 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.revision.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !(0..=64).contains(&v.set) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !(0..=64).contains(&v.removed) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !(0..=64).contains(&v.kept) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.origin.len();
+    if n > 128 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.origin.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out.extend_from_slice(b": ");
+    esc(out, v.outcome.as_str());
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "revision");
+    out.extend_from_slice(b": ");
+    esc(out, &v.revision);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "set");
+    out.extend_from_slice(b": ");
+    num(out, v.set);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "removed");
+    out.extend_from_slice(b": ");
+    num(out, v.removed);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "kept");
+    out.extend_from_slice(b": ");
+    num(out, v.kept);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "origin");
+    out.extend_from_slice(b": ");
+    esc(out, &v.origin);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
 fn enc_legacy_operation_request(out: &mut ::std::vec::Vec<u8>, v: &LegacyOperationRequest, depth: i32) {
     out.push(b'{');
     out.push(b'\n');
@@ -4444,6 +4603,18 @@ fn enc_oa_selector_authorization_check_legacy_operation_for_arguments(out: &mut 
     esc(out, "request");
     out.extend_from_slice(b": ");
     enc_legacy_operation_request(out, &v.request, depth + 1);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_oa_selector_authorization_operator_edit_selector_rules_arguments(out: &mut ::std::vec::Vec<u8>, v: &OASelectorAuthorizationOperatorEditSelectorRulesArguments, depth: i32) {
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "edit");
+    out.extend_from_slice(b": ");
+    enc_selector_rules_edit(out, &v.edit, depth + 1);
     out.push(b'\n');
     pad(out, depth);
     out.push(b'}');
@@ -9375,6 +9546,288 @@ fn decode_selector_edit(r: &mut Reader) -> ::std::result::Result<SelectorEdit, R
     })
 }
 
+fn decode_selector_rule_key(r: &mut Reader) -> ::std::result::Result<SelectorRuleKey, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_subject: Subject = ::std::default::Default::default();
+    let mut field_selection: ::std::option::Option<PermissionSelection> = None;
+    let mut field_origin: ::std::string::String = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "subject" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_subject = decode_subject(r)?;
+                }
+                "selection" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_selection = Some(decode_permission_selection(r)?);
+                }
+                "origin" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_origin = r.string()?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 3 != 3 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_selection) = field_selection else {
+        return r.refuse("missing_field");
+    };
+    let n = field_origin.len();
+    if n != 0 && !(1..=128).contains(&n) { return r.refuse("bad_value"); }
+    if field_origin.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(SelectorRuleKey {
+        subject: field_subject,
+        selection: field_selection,
+        origin: field_origin,
+    })
+}
+
+fn decode_selector_rules_edit(r: &mut Reader) -> ::std::result::Result<SelectorRulesEdit, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_expected_revision: ::std::string::String = ::std::default::Default::default();
+    let mut field_set: ::std::vec::Vec<SelectorRule> = ::std::default::Default::default();
+    let mut field_remove: ::std::vec::Vec<SelectorRuleKey> = ::std::default::Default::default();
+    let mut field_why: ::std::string::String = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "expected_revision" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_expected_revision = r.string()?;
+                }
+                "set" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_set = decode_list(r, decode_selector_rule)?;
+                }
+                "remove" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_remove = decode_list(r, decode_selector_rule_key)?;
+                }
+                "why" => {
+                    if seen & 8 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 8;
+                    field_why = r.string()?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 15 != 15 {
+        return r.refuse("missing_field");
+    }
+    let n = field_expected_revision.len();
+    if n > 128 { return r.refuse("bad_value"); }
+    if field_expected_revision.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_set.len();
+    if n > 64 { return r.refuse("bad_value"); }
+    let n = field_remove.len();
+    if n > 64 { return r.refuse("bad_value"); }
+    let n = field_why.len();
+    if n > 256 { return r.refuse("bad_value"); }
+    if field_why.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(SelectorRulesEdit {
+        expected_revision: field_expected_revision,
+        set: field_set,
+        remove: field_remove,
+        why: field_why,
+    })
+}
+
+fn decode_selector_rules_result(r: &mut Reader) -> ::std::result::Result<SelectorRulesResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_outcome: ::std::option::Option<::std::string::String> = None;
+    let mut field_revision: ::std::string::String = ::std::default::Default::default();
+    let mut field_set: i64 = ::std::default::Default::default();
+    let mut field_removed: i64 = ::std::default::Default::default();
+    let mut field_kept: i64 = ::std::default::Default::default();
+    let mut field_origin: ::std::string::String = ::std::default::Default::default();
+    let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "outcome" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_outcome = Some(r.string()?);
+                }
+                "revision" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_revision = r.string()?;
+                }
+                "set" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_set = r.integer(i64::MIN, i64::MAX)?;
+                }
+                "removed" => {
+                    if seen & 8 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 8;
+                    field_removed = r.integer(i64::MIN, i64::MAX)?;
+                }
+                "kept" => {
+                    if seen & 16 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 16;
+                    field_kept = r.integer(i64::MIN, i64::MAX)?;
+                }
+                "origin" => {
+                    if seen & 32 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 32;
+                    field_origin = r.string()?;
+                }
+                _ => {
+                    if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
+                    r.skip_value()?;
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 63 != 63 {
+        return r.refuse("missing_field");
+    }
+    let n = field_revision.len();
+    if n > 128 { return r.refuse("bad_value"); }
+    if field_revision.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    if !(0..=64).contains(&field_set) { return r.refuse("bad_value"); }
+    if !(0..=64).contains(&field_removed) { return r.refuse("bad_value"); }
+    if !(0..=64).contains(&field_kept) { return r.refuse("bad_value"); }
+    let n = field_origin.len();
+    if n > 128 { return r.refuse("bad_value"); }
+    if field_origin.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let Some(field_outcome) = field_outcome.as_deref().and_then(PolicyEditOutcome::from_wire) else {
+        return r.refuse("bad_enum");
+    };
+    Ok(SelectorRulesResult {
+        outcome: field_outcome,
+        revision: field_revision,
+        set: field_set,
+        removed: field_removed,
+        kept: field_kept,
+        origin: field_origin,
+    })
+}
+
 fn decode_legacy_operation_request(r: &mut Reader) -> ::std::result::Result<LegacyOperationRequest, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -11325,6 +11778,60 @@ fn decode_oa_selector_authorization_check_legacy_operation_for_arguments(r: &mut
     Ok(OASelectorAuthorizationCheckLegacyOperationForArguments {
         subject: field_subject,
         request: field_request,
+    })
+}
+
+fn decode_oa_selector_authorization_operator_edit_selector_rules_arguments(r: &mut Reader) -> ::std::result::Result<OASelectorAuthorizationOperatorEditSelectorRulesArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_edit: SelectorRulesEdit = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "edit" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_edit = decode_selector_rules_edit(r)?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    Ok(OASelectorAuthorizationOperatorEditSelectorRulesArguments {
+        edit: field_edit,
     })
 }
 
@@ -13812,6 +14319,63 @@ fn decode_oa_selector_authorization_check_legacy_operation_for_result(r: &mut Re
     })
 }
 
+fn decode_oa_selector_authorization_operator_edit_selector_rules_result(r: &mut Reader) -> ::std::result::Result<OASelectorAuthorizationOperatorEditSelectorRulesResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<SelectorRulesResult> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_selector_rules_result(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OASelectorAuthorizationOperatorEditSelectorRulesResult {
+        value: field_value,
+    })
+}
+
 fn decode_oa_selector_authorization_operator_list_selector_rules_result(r: &mut Reader) -> ::std::result::Result<OASelectorAuthorizationOperatorListSelectorRulesResult, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -15150,6 +15714,60 @@ impl JsonRecord for SelectorEdit {
     }
 }
 
+impl JsonRecord for SelectorRuleKey {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_selector_rule_key(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_selector_rule_key(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
+impl JsonRecord for SelectorRulesEdit {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_selector_rules_edit(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_selector_rules_edit(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
+impl JsonRecord for SelectorRulesResult {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_selector_rules_result(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_selector_rules_result(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
 impl JsonRecord for LegacyOperationRequest {
     fn to_json(&self) -> ::std::vec::Vec<u8> {
         let mut out = ::std::vec::Vec::new();
@@ -15246,6 +15864,37 @@ fn service_check_check_batch_request(v: &CheckBatchRequest) -> ::std::result::Re
 fn service_check_selector_rule(v: &SelectorRule) -> ::std::result::Result<(), Refusal> {
     service_check_subject(&v.subject)?;
     service_check_permission_selection(&v.selection)?;
+    Ok(())
+}
+
+fn service_check_selector_rule_key(v: &SelectorRuleKey) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let n = v.origin.len();
+    if n != 0 && !(1..=128).contains(&n) { return r.refuse("bad_value"); }
+    if v.origin.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    service_check_subject(&v.subject)?;
+    service_check_permission_selection(&v.selection)?;
+    Ok(())
+}
+
+fn service_check_selector_rules_edit(v: &SelectorRulesEdit) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let n = v.expected_revision.len();
+    if n > 128 { return r.refuse("bad_value"); }
+    if v.expected_revision.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = v.set.len();
+    if n > 64 { return r.refuse("bad_value"); }
+    let n = v.remove.len();
+    if n > 64 { return r.refuse("bad_value"); }
+    let n = v.why.len();
+    if n > 256 { return r.refuse("bad_value"); }
+    if v.why.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    for value in &v.set {
+        service_check_selector_rule(value)?;
+    }
+    for value in &v.remove {
+        service_check_selector_rule_key(value)?;
+    }
     Ok(())
 }
 
@@ -15414,6 +16063,11 @@ fn service_check_oa_selector_authorization_check_legacy_operation_for_arguments(
     Ok(())
 }
 
+fn service_check_oa_selector_authorization_operator_edit_selector_rules_arguments(v: &OASelectorAuthorizationOperatorEditSelectorRulesArguments) -> ::std::result::Result<(), Refusal> {
+    service_check_selector_rules_edit(&v.edit)?;
+    Ok(())
+}
+
 fn service_check_oa_selector_authorization_operator_list_selector_rules_arguments(_v: &OASelectorAuthorizationOperatorListSelectorRulesArguments) -> ::std::result::Result<(), Refusal> {
     Ok(())
 }
@@ -15511,7 +16165,7 @@ fn service_exchange_timed<T: FrameTransport>(transport: &T, mut request: OAServi
 /// General exact-rule authorization decision point with a bounded, registrable
 /// catalogue and persistence. Unknown, absent, unspecified, expired, failed and
 /// refused decisions never permit. Explicitly authorized operator configuration
-/// registers actions and grants/revokes exact rules; no serialized awake lease
+/// registers actions and grants/revokes exact rules; no serialized wake lease
 /// is introduced.
 pub trait Authorization {
     type Error;
@@ -15657,7 +16311,7 @@ impl<T: FrameTransport> Authorization for AuthorizationClient<T> {
 /// operator callback is required; nil refuses. Policy denial is forbidden;
 /// callback/storage failure is unavailable. No caller credential, verified flag
 /// or provider path is accepted. Resource services remain the receiving
-/// enforcement points. Legacy bearer and awake lease behavior is separate.
+/// enforcement points. Deprecated bearer and wake lease behavior is separate.
 pub trait AuthorizationOperator {
     type Error;
     /// Under existing operator authority, wait 0..30000ms for policy
@@ -15711,7 +16365,7 @@ pub trait AuthorizationOperator {
     /// Atomically remove one exact rule if the revision matches. The next fresh
     /// decision observes successful revocation. A failed/uncertain reply claims
     /// no successful revocation; inspect current state before another intent.
-    /// It does not cancel an existing connection-owned awake lease.
+    /// It does not cancel an existing connection-owned wake lease.
     fn revoke_rule(&self, expected_revision: ::std::string::String, subject: Subject, action: ::std::string::String, resource: ::std::string::String) -> ::std::result::Result<PolicyEdit, Self::Error>;
     /// Atomically remove an answerer's question.answer/apps enrollment if the
     /// revision matches. When also_revoke_grants is true, remove current
@@ -16318,7 +16972,7 @@ pub trait SelectorAuthorization {
     /// decides with CheckBatchFor. Asks nobody and writes nothing.
     fn check_batch(&self, request: CheckBatchRequest) -> ::std::result::Result<BatchDecision, Self::Error>;
     /// Decide a subject's typed permissions as CheckBatch does. The receiving
-    /// host must designate the calling program as the enforcer of every
+    /// runtime must designate the calling program as the enforcer of every
     /// requested permission and of the collection admission; otherwise
     /// forbidden. Subject and caller belong to the runtime's own account, and
     /// subject is the enforcer's assertion. Asks nobody and writes nothing.
@@ -16469,6 +17123,10 @@ impl<T: FrameTransport> SelectorAuthorization for SelectorAuthorizationClient<T>
 /// original semantics.
 pub trait SelectorAuthorizationOperator {
     type Error;
+    /// Set and remove a batch of rules at one observed revision. A removal with
+    /// an origin leaves a later replacement in place. The Panel window's edit
+    /// only (RIGHTS-O17).
+    fn edit_selector_rules(&self, edit: SelectorRulesEdit) -> ::std::result::Result<SelectorRulesResult, Self::Error>;
     /// List every typed rule with its setter, time, reason, expiry and bundle
     /// origin. Operator programs only. A page binds one policy revision.
     fn list_selector_rules(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<SelectorRulePage, Self::Error>;
@@ -16519,6 +17177,29 @@ impl<T> SelectorAuthorizationOperatorClient<T> {
 
 impl<T: FrameTransport> SelectorAuthorizationOperator for SelectorAuthorizationOperatorClient<T> {
     type Error = CallError<T::Error>;
+    fn edit_selector_rules(&self, edit: SelectorRulesEdit) -> ::std::result::Result<SelectorRulesResult, Self::Error> {
+        let args = OASelectorAuthorizationOperatorEditSelectorRulesArguments { edit };
+        let arguments = service_encode(&args, service_check_oa_selector_authorization_operator_edit_selector_rules_arguments, enc_oa_selector_authorization_operator_edit_selector_rules_arguments, decode_oa_selector_authorization_operator_edit_selector_rules_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.rights/operator@2".into(), method: "EditSelectorRules".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.rights/operator@2" || reply.method != "EditSelectorRules" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_selector_authorization_operator_edit_selector_rules_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
+    }
+
     fn list_selector_rules(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<SelectorRulePage, Self::Error> {
         let args = OASelectorAuthorizationOperatorListSelectorRulesArguments { cursor, limit };
         let arguments = service_encode(&args, service_check_oa_selector_authorization_operator_list_selector_rules_arguments, enc_oa_selector_authorization_operator_list_selector_rules_arguments, decode_oa_selector_authorization_operator_list_selector_rules_arguments).map_err(CallError::Refusal)?;
@@ -19440,6 +20121,177 @@ pub fn decode_selector_edit_document(data: &[u8]) -> ::std::result::Result<Selec
     Ok(v)
 }
 
+fn named_encode_selector_rule_key(v: &SelectorRuleKey, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_selector_rule_key(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_selector_rule_key_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(SelectorRuleKey, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_selector_rule_key(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_selector_rule_key(v: &SelectorRuleKey, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_selector_rule_key(v, depth)?;
+    decode_selector_rule_key_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_selector_rule_key_at(v: &SelectorRuleKey, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_selector_rule_key(v, depth)?;
+    decode_selector_rule_key_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_selector_rule_key_document(v: &SelectorRuleKey) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_selector_rule_key_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_selector_rule_key_document(data: &[u8]) -> ::std::result::Result<SelectorRuleKey, Refusal> {
+    let (v, n) = decode_selector_rule_key_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
+fn named_encode_selector_rules_edit(v: &SelectorRulesEdit, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_selector_rules_edit(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_selector_rules_edit_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(SelectorRulesEdit, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_selector_rules_edit(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_selector_rules_edit(v: &SelectorRulesEdit, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_selector_rules_edit(v, depth)?;
+    decode_selector_rules_edit_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_selector_rules_edit_at(v: &SelectorRulesEdit, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_selector_rules_edit(v, depth)?;
+    decode_selector_rules_edit_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_selector_rules_edit_document(v: &SelectorRulesEdit) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_selector_rules_edit_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_selector_rules_edit_document(data: &[u8]) -> ::std::result::Result<SelectorRulesEdit, Refusal> {
+    let (v, n) = decode_selector_rules_edit_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
+fn named_encode_selector_rules_result(v: &SelectorRulesResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_selector_rules_result(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_selector_rules_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(SelectorRulesResult, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_selector_rules_result(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_selector_rules_result(v: &SelectorRulesResult, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_selector_rules_result(v, depth)?;
+    decode_selector_rules_result_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_selector_rules_result_at(v: &SelectorRulesResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_selector_rules_result(v, depth)?;
+    decode_selector_rules_result_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_selector_rules_result_document(v: &SelectorRulesResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_selector_rules_result_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_selector_rules_result_document(data: &[u8]) -> ::std::result::Result<SelectorRulesResult, Refusal> {
+    let (v, n) = decode_selector_rules_result_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
 fn named_encode_legacy_operation_request(v: &LegacyOperationRequest, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
     match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
         let mut out = ::std::vec::Vec::new();
@@ -20074,6 +20926,42 @@ pub mod internal {
 
     pub fn encode_selector_edit_at(v: &super::SelectorEdit, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
         super::encode_selector_edit_at(v, depth)
+    }
+
+    pub fn decode_selector_rule_key_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SelectorRuleKey, usize), super::Refusal> {
+        super::decode_selector_rule_key_at(data, depth, limit)
+    }
+
+    pub fn check_selector_rule_key(v: &super::SelectorRuleKey, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_selector_rule_key(v, depth, limit)
+    }
+
+    pub fn encode_selector_rule_key_at(v: &super::SelectorRuleKey, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_selector_rule_key_at(v, depth)
+    }
+
+    pub fn decode_selector_rules_edit_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SelectorRulesEdit, usize), super::Refusal> {
+        super::decode_selector_rules_edit_at(data, depth, limit)
+    }
+
+    pub fn check_selector_rules_edit(v: &super::SelectorRulesEdit, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_selector_rules_edit(v, depth, limit)
+    }
+
+    pub fn encode_selector_rules_edit_at(v: &super::SelectorRulesEdit, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_selector_rules_edit_at(v, depth)
+    }
+
+    pub fn decode_selector_rules_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SelectorRulesResult, usize), super::Refusal> {
+        super::decode_selector_rules_result_at(data, depth, limit)
+    }
+
+    pub fn check_selector_rules_result(v: &super::SelectorRulesResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_selector_rules_result(v, depth, limit)
+    }
+
+    pub fn encode_selector_rules_result_at(v: &super::SelectorRulesResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_selector_rules_result_at(v, depth)
     }
 
     pub fn decode_legacy_operation_request_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::LegacyOperationRequest, usize), super::Refusal> {

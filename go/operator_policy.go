@@ -282,9 +282,6 @@ func (p *DecisionPolicy) ChangeRuleContext(ctx context.Context, expected string,
 		edit.TTL < 0 || edit.TTL > MaxRuleTTL || edit.TTL%time.Millisecond != 0 || !validWhy(edit.Why) || (edit.Permit == nil && (edit.TTL != 0 || edit.Why != "")) {
 		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeInvalid}, nil
 	}
-	if validMetaEdit(action, resource, edit.Permit, edit.TTL) != nil {
-		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeInvalid}, nil
-	}
 	if err := p.refuseHolder(subject, action, resource, edit.Permit); err != nil {
 		if errors.Is(err, ErrMetaHolderUnavailable) {
 			return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeUnavailable}, err
@@ -376,7 +373,53 @@ func (p *DecisionPolicy) ReadRuleForRestore(ctx context.Context, subject wire.Su
 	if err != nil {
 		return wire.RuleRead{Outcome: wire.RuleReadOutcomeUnavailable}, false
 	}
+	return p.ruleForRestoreIn(f, revision, p.now(), s, action, resource)
+}
+
+// ReadRulesForRestore is ReadRuleForRestore for many targets from one policy
+// revision: one read of the state, whatever the number of targets. A target
+// that does not normalize reads invalid; the others read as
+// ReadRuleForRestore reads them.
+func (p *DecisionPolicy) ReadRulesForRestore(ctx context.Context, targets []wire.PolicyRule) ([]wire.RuleRead, []bool) {
+	reads, restorable := make([]wire.RuleRead, len(targets)), make([]bool, len(targets))
+	unavailable := func() ([]wire.RuleRead, []bool) {
+		for i := range reads {
+			reads[i] = wire.RuleRead{Outcome: wire.RuleReadOutcomeUnavailable}
+		}
+		return reads, restorable
+	}
+	finish := p.lifetime.beginRead()
+	if finish == nil {
+		return unavailable()
+	}
+	defer finish()
+	if ctx.Err() != nil {
+		return unavailable()
+	}
+	for _, t := range targets {
+		if p.deferredNativeDecision(ctx, t.Subject) != nil {
+			return unavailable()
+		}
+	}
+	f, revision, err := p.readDecisionAdmitted(ctx)
+	if err != nil {
+		return unavailable()
+	}
 	now := p.now()
+	for i, t := range targets {
+		s, err := NormalizeDecisionSubject(t.Subject)
+		if err != nil || !ValidDecisionQuery(t.Action, t.Resource) {
+			reads[i] = wire.RuleRead{Outcome: wire.RuleReadOutcomeInvalid}
+			continue
+		}
+		reads[i], restorable[i] = p.ruleForRestoreIn(f, revision, now, s, t.Action, t.Resource)
+	}
+	return reads, restorable
+}
+
+// ruleForRestoreIn reads one normalized target in the policy file f at
+// revision.
+func (p *DecisionPolicy) ruleForRestoreIn(f decisionFile, revision string, now time.Time, s wire.Subject, action, resource string) (wire.RuleRead, bool) {
 	r, found := decidingRule(f.Rules, s, action, resource, now, p.decisionKeys(revision, s.Program))
 	viaBinding := false
 	if bound, ok := publisherBound(f, s); !found && ok {

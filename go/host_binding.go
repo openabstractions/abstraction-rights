@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +16,11 @@ import (
 const hostDecisionProfile = "rights-decisions@9"
 
 var errHostBindingUnavailable = errors.New("rights: current host binding unavailable")
+
+// ErrHostBindingUnavailable refuses a host permit while the runtime has not
+// published the host's current binding. A caller may write again after the
+// next publication.
+var ErrHostBindingUnavailable = errHostBindingUnavailable
 
 func hostResourceName(resource string) (string, bool) {
 	name, host := strings.CutPrefix(resource, "host:")
@@ -68,8 +74,15 @@ func (p *DecisionPolicy) runtimeHostBinding(f decisionFile, resource string, per
 		return "", nil
 	}
 	current, ok := p.readHostBinding(name)
-	if f.Profile != hostDecisionProfile || !ok || current == "" || supplied != "" && supplied != current {
-		return "", errHostBindingUnavailable
+	switch {
+	case f.Profile != hostDecisionProfile:
+		return "", fmt.Errorf("%w: the decisions are not adopted (%s)", errHostBindingUnavailable, f.Profile)
+	case !ok:
+		return "", fmt.Errorf("%w: the serving view of %s is not ready", errHostBindingUnavailable, name)
+	case current == "":
+		return "", fmt.Errorf("%w: %s is not serving", errHostBindingUnavailable, name)
+	case supplied != "" && supplied != current:
+		return "", fmt.Errorf("%w: %s changed binding", errHostBindingUnavailable, name)
 	}
 	return current, nil
 }

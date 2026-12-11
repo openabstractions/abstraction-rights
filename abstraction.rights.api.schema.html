@@ -7,7 +7,7 @@
 
 <main>
 <nav class="site" aria-label="Primary navigation"><a class="name" href="index.html">OpenAbstractions</a>
-<a href="adopt.html">Adopt</a><a href="cases.html">Cases</a><span class="nav-devs-label">for developers</span><a href="reference.html">Reference</a><a href="coverage.html">Coverage</a><a href="catalogue.html">Catalogue</a><a href="https://github.com/openabstractions">GitHub</a></nav>
+<a href="adopt.html">Adopt</a><a href="cases.html">Cases</a><a href="whats-new.html">What's new</a><span class="nav-devs-label">for developers</span><a href="reference.html">Reference</a><a href="coverage.html">Coverage</a><a href="catalogue.html">Catalogue</a><a href="https://github.com/openabstractions">GitHub</a></nav>
 
 
 <h1>Schema</h1>
@@ -15,7 +15,7 @@
 <p>Definition: <code>abstraction.rights.api</code></p>
 <nav aria-label="Schema sections" class="meta"><a href="#service-Authorization">Authorization</a> · <a href="#service-AuthorizationOperator">AuthorizationOperator</a> · <a href="#service-SelectorAuthorization">SelectorAuthorization</a> · <a href="#service-SelectorAuthorizationOperator">SelectorAuthorizationOperator</a> · <a href="#types">Types</a> · <a href="#structs">Fields</a> · <a href="#enums">Enumerations</a> · <a href="#constants">Constants</a> · <a href="#encoding">Encoding</a> · <a href="#refusals">Refusals</a></nav>
 <h2 id="service-Authorization">Service <code>Authorization</code> <span class="tag">[DEF-S1]</span></h2>
-<p>General exact-rule authorization decision point with a bounded, registrable catalogue and persistence. Unknown, absent, unspecified, expired, failed and refused decisions never permit. Explicitly authorized operator configuration registers actions and grants/revokes exact rules; no serialized awake lease is introduced.</p>
+<p>General exact-rule authorization decision point with a bounded, registrable catalogue and persistence. Unknown, absent, unspecified, expired, failed and refused decisions never permit. Explicitly authorized operator configuration registers actions and grants/revokes exact rules; no serialized wake lease is introduced.</p>
 <p>Wire identity: <code>abstraction.rights/authorization@1</code></p>
 <p>Multiple services share this namespace. Generated ServiceName (Go) and service_name (C++/Python) validate the request envelope and version before returning its service identity for routing. Go ServiceMethod returns the service and method routing pair through the same strict decoder, exposing no arguments. The selected generated dispatcher validates the method and typed arguments; these selectors do not authorize callers or establish a handler outcome.</p>
 <p>Frames carry version, service, method and typed arguments. Transport owns framing, associated exchanges, deadlines and connections. Unknown version/service/method and malformed arguments are rejected before invoking a handler. One-way WriteFrame success means local submission, not remote acceptance or persistence.</p>
@@ -44,7 +44,7 @@
 <li>Argument 3: <code>string</code> <code>resource</code> (required, including zero/false/empty)</li>
 </ul>
 <h2 id="service-AuthorizationOperator">Service <code>AuthorizationOperator</code> <span class="tag">[DEF-S1]</span></h2>
-<p>Explicitly authorized administration of the configured decision policy: catalogue registration and retirement, exact rules with expiry and provenance. Receiving same-account Program proof plus a trusted typed-peer operator callback is required; nil refuses. Policy denial is forbidden; callback/storage failure is unavailable. No caller credential, verified flag or provider path is accepted. Resource services remain the receiving enforcement points. Legacy bearer and awake lease behavior is separate.</p>
+<p>Explicitly authorized administration of the configured decision policy: catalogue registration and retirement, exact rules with expiry and provenance. Receiving same-account Program proof plus a trusted typed-peer operator callback is required; nil refuses. Policy denial is forbidden; callback/storage failure is unavailable. No caller credential, verified flag or provider path is accepted. Resource services remain the receiving enforcement points. Deprecated bearer and wake lease behavior is separate.</p>
 <p>Wire identity: <code>abstraction.rights/operator@1</code></p>
 <p>Multiple services share this namespace. Generated ServiceName (Go) and service_name (C++/Python) validate the request envelope and version before returning its service identity for routing. Go ServiceMethod returns the service and method routing pair through the same strict decoder, exposing no arguments. The selected generated dispatcher validates the method and typed arguments; these selectors do not authorize callers or establish a handler outcome.</p>
 <p>Frames carry version, service, method and typed arguments. Transport owns framing, associated exchanges, deadlines and connections. Unknown version/service/method and malformed arguments are rejected before invoking a handler. One-way WriteFrame success means local submission, not remote acceptance or persistence.</p>
@@ -74,7 +74,7 @@
 <li>Argument 1: <code>string</code> <code>expected_revision</code> (required, including zero/false/empty)</li>
 <li>Argument 2: <code>PolicyRule</code> <code>rule</code> (required, including zero/false/empty)</li>
 </ul>
-<p>Atomically remove one exact rule if the revision matches. The next fresh decision observes successful revocation. A failed/uncertain reply claims no successful revocation; inspect current state before another intent. It does not cancel an existing connection-owned awake lease.</p>
+<p>Atomically remove one exact rule if the revision matches. The next fresh decision observes successful revocation. A failed/uncertain reply claims no successful revocation; inspect current state before another intent. It does not cancel an existing connection-owned wake lease.</p>
 <h3><code>RevokeRule</code></h3><p><code>request-response</code> <code>PolicyEdit</code> · idempotent</p><ul>
 <li>Argument 1: <code>string</code> <code>expected_revision</code> (required, including zero/false/empty)</li>
 <li>Argument 2: <code>Subject</code> <code>subject</code> (required, including zero/false/empty)</li>
@@ -177,7 +177,7 @@
 <h3><code>CheckBatch</code></h3><p><code>request-response</code> <code>BatchDecision</code> · readonly</p><ul>
 <li>Argument 1: <code>CheckBatchRequest</code> <code>request</code> (required, including zero/false/empty)</li>
 </ul>
-<p>Decide a subject&#39;s typed permissions as CheckBatch does. The receiving host must designate the calling program as the enforcer of every requested permission and of the collection admission; otherwise forbidden. Subject and caller belong to the runtime&#39;s own account, and subject is the enforcer&#39;s assertion. Asks nobody and writes nothing.</p>
+<p>Decide a subject&#39;s typed permissions as CheckBatch does. The receiving runtime must designate the calling program as the enforcer of every requested permission and of the collection admission; otherwise forbidden. Subject and caller belong to the runtime&#39;s own account, and subject is the enforcer&#39;s assertion. Asks nobody and writes nothing.</p>
 <h3><code>CheckBatchFor</code></h3><p><code>request-response</code> <code>BatchDecision</code> · readonly</p><ul>
 <li>Argument 1: <code>Subject</code> <code>subject</code> (required, including zero/false/empty)</li>
 <li>Argument 2: <code>CheckBatchRequest</code> <code>request</code> (required, including zero/false/empty)</li>
@@ -193,8 +193,12 @@
 <p>Multiple services share this namespace. Generated ServiceName (Go) and service_name (C++/Python) validate the request envelope and version before returning its service identity for routing. Go ServiceMethod returns the service and method routing pair through the same strict decoder, exposing no arguments. The selected generated dispatcher validates the method and typed arguments; these selectors do not authorize callers or establish a handler outcome.</p>
 <p>Frames carry version, service, method and typed arguments. Transport owns framing, associated exchanges, deadlines and connections. Unknown version/service/method and malformed arguments are rejected before invoking a handler. One-way WriteFrame success means local submission, not remote acceptance or persistence.</p>
 <p>Request-response methods use ExchangeFrame. Replies carry version, service, method, ok and payload; success payload contains typed value (or an empty object for void). Error payload contains nonempty code and message, which may be empty. ServiceError preserves unknown codes. Unexpected handler failures become internal without private details; invalid results become invalid_result. Clients validate reply identity and result before exposing it. A malformed frame or transport failure remains a local error; the transport must associate each response with its exchange. C++ dispatchers are pure protocol bindings, not listening servers.</p>
+<p>Set and remove a batch of rules at one observed revision. A removal with an origin leaves a later replacement in place. The Panel window&#39;s edit only (RIGHTS-O17).</p>
+<h3><code>EditSelectorRules</code></h3><p><code>request-response</code> <code>SelectorRulesResult</code> · idempotent <span class="tag">[DEF-S3]</span></p><ul>
+<li>Argument 1: <code>SelectorRulesEdit</code> <code>edit</code> (required, including zero/false/empty)</li>
+</ul>
 <p>List every typed rule with its setter, time, reason, expiry and bundle origin. Operator programs only. A page binds one policy revision.</p>
-<h3><code>ListSelectorRules</code></h3><p><code>request-response</code> <code>SelectorRulePage</code> · readonly <span class="tag">[DEF-S3]</span></p><ul>
+<h3><code>ListSelectorRules</code></h3><p><code>request-response</code> <code>SelectorRulePage</code> · readonly</p><ul>
 <li>Argument 1: <code>string</code> <code>cursor</code> (required, including zero/false/empty)</li>
 <li>Argument 2: <code>i64</code> <code>limit</code> (required, including zero/false/empty)</li>
 </ul>
@@ -261,7 +265,7 @@
 <tr><td>built in</td><td><code>ActionEditOutcome</code> <code>BatchCheckOutcome</code> <code>ChangeKind</code> <code>ChangeRequestOutcome</code> <code>DecisionOutcome</code> <code>DecisionSource</code> <code>PermissionFirstUse</code> <code>PolicyEditOutcome</code> <code>PolicyObservationMechanism</code> <code>PolicyObservationOutcome</code> <code>PolicyPageOutcome</code> <code>RefusalAsk</code> <code>RefusalDecision</code> <code>RefusalSource</code> <code>ResourceSelectorKind</code> <code>RuleReadOutcome</code> <code>binary</code> <code>bool</code> <code>i64</code> <code>string</code></td></tr>
 <tr><td>declared below</td><td><code>AccountDefault</code> <code>ActionDescription</code> <code>AppMetadata</code> <code>BundleExpansion</code> <code>BundleOrigin</code> <code>CatalogEntry</code> <code>ConcreteResource</code> <code>Decision</code> <code>DescribedAction</code> <code>PermissionDefinition</code> <code>PermissionKey</code> <code>PermissionSelection</code> <code>PolicyChange</code> <code>PolicyRule</code> <code>ResourceSelector</code> <code>RuleRecord</code> <code>SelectorRule</code> <code>SelectorRuleRecord</code> <code>Subject</code></td></tr>
 <tr><td>container <span class="tag">[DEF-T3]</span></td><td><code>list&lt;DecisionOutcome&gt;</code> <code>list&lt;ResourceSelectorKind&gt;</code> <code>list&lt;string&gt;</code></td></tr>
-<tr><td>repeated record <span class="tag">[DEF-A9]</span></td><td><code>list&lt;AccountDefault&gt;</code> <code>list&lt;AppMetadata&gt;</code> <code>list&lt;ChangeRequestState&gt;</code> <code>list&lt;CompiledDefault&gt;</code> <code>list&lt;ConcreteResource&gt;</code> <code>list&lt;DescribedAction&gt;</code> <code>list&lt;HoldMetadata&gt;</code> <code>list&lt;PermissionBundleDefinition&gt;</code> <code>list&lt;PermissionKey&gt;</code> <code>list&lt;PermissionSelection&gt;</code> <code>list&lt;PolicyRule&gt;</code> <code>list&lt;SelectorPermissionDefinition&gt;</code> <code>list&lt;SelectorRuleRecord&gt;</code></td></tr>
+<tr><td>repeated record <span class="tag">[DEF-A9]</span></td><td><code>list&lt;AccountDefault&gt;</code> <code>list&lt;AppMetadata&gt;</code> <code>list&lt;ChangeRequestState&gt;</code> <code>list&lt;CompiledDefault&gt;</code> <code>list&lt;ConcreteResource&gt;</code> <code>list&lt;DescribedAction&gt;</code> <code>list&lt;HoldMetadata&gt;</code> <code>list&lt;PermissionBundleDefinition&gt;</code> <code>list&lt;PermissionKey&gt;</code> <code>list&lt;PermissionSelection&gt;</code> <code>list&lt;PolicyRule&gt;</code> <code>list&lt;SelectorPermissionDefinition&gt;</code> <code>list&lt;SelectorRule&gt;</code> <code>list&lt;SelectorRuleKey&gt;</code> <code>list&lt;SelectorRuleRecord&gt;</code></td></tr>
 </tbody></table></div>
 <h2 id="structs">Structs <span class="tag">[DEF-T1]</span></h2>
 <p class="meta">A field is required, or says when it is omitted <span class="tag">[DEF-A4]</span>. Each struct says on its own what it does with a field name it has never heard of <span class="tag">[DEF-A7]</span>. A wire name never moves; where a language must spell it differently the field says so <span class="tag">[DEF-A2]</span>.</p>
@@ -762,6 +766,37 @@
 <tr><td>2</td><td><code>revision</code></td><td><code>string</code></td><td>required</td><td>—</td></tr>
 <tr><td>3</td><td><code>current</code></td><td><code>list&lt;SelectorRuleRecord&gt;</code></td><td>required</td><td>—</td></tr>
 <tr><td>4</td><td><code>bundle_origin</code></td><td><code>BundleOrigin</code></td><td>optional · omitted when absent</td><td>—</td></tr>
+</tbody></table></div>
+<h3 id="struct-SelectorRuleKey"><code>SelectorRuleKey</code></h3>
+<p class="meta">unknown fields <code>refuse</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>field</th><th>type</th><th>presence</th><th>named elsewhere</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>subject</code></td><td><code>Subject</code></td><td>required</td><td>—</td></tr>
+<tr><td>2</td><td><code>selection</code></td><td><code>PermissionSelection</code></td><td>required</td><td>—</td></tr>
+<tr><td>3</td><td><code>origin</code></td><td><code>string</code></td><td>optional · omitted when absent; length 1..128 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code></td><td>—</td></tr>
+</tbody></table></div>
+<h3 id="struct-SelectorRulesEdit"><code>SelectorRulesEdit</code></h3>
+<p class="meta">unknown fields <code>refuse</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>field</th><th>type</th><th>presence</th><th>named elsewhere</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>expected_revision</code></td><td><code>string</code></td><td>required; length ..128 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>2</td><td><code>set</code></td><td><code>list&lt;SelectorRule&gt;</code></td><td>required; length ..64 entries; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>3</td><td><code>remove</code></td><td><code>list&lt;SelectorRuleKey&gt;</code></td><td>required; length ..64 entries; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>4</td><td><code>why</code></td><td><code>string</code></td><td>required; length ..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code></td><td>—</td></tr>
+</tbody></table></div>
+<h3 id="struct-SelectorRulesResult"><code>SelectorRulesResult</code></h3>
+<p class="meta">unknown fields <code>grant</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>field</th><th>type</th><th>presence</th><th>named elsewhere</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>outcome</code></td><td><code>PolicyEditOutcome</code></td><td>required</td><td>—</td></tr>
+<tr><td>2</td><td><code>revision</code></td><td><code>string</code></td><td>required; length ..128 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>3</td><td><code>set</code></td><td><code>i64</code></td><td>required; range 0..64; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>4</td><td><code>removed</code></td><td><code>i64</code></td><td>required; range 0..64; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>5</td><td><code>kept</code></td><td><code>i64</code></td><td>required; range 0..64; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>6</td><td><code>origin</code></td><td><code>string</code></td><td>required; length ..128 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code></td><td>—</td></tr>
 </tbody></table></div>
 <h3 id="struct-LegacyOperationRequest"><code>LegacyOperationRequest</code></h3>
 <p class="meta">unknown fields <code>refuse</code></p>

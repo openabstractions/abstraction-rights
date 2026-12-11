@@ -101,8 +101,8 @@ func TestLegacyCompleteEffectEnrollmentExpiryStopAndReplacement(t *testing.T) {
 		t.Fatal(edit, err)
 	}
 	for _, row := range edit.Current {
-		if row.SetBy != f.holder || row.Expires == "" {
-			t.Fatal("missing enrollment attribution/expiry", row)
+		if row.SetBy != f.holder || row.Expires != "" {
+			t.Fatal("enrollment attribution or an expiry", row)
 		}
 	}
 	permit := true
@@ -361,7 +361,7 @@ func TestOperatorAllowEveryRightsWriterPreservesProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	check()
-	f.enroll(t, MetaRuleLapse)
+	f.enroll(t, 0)
 	check()
 	if _, err := f.p.ChangeRulesUnderAnswer(f.holder, f.appA, []string{decisionAction}, "output:image", "answer", "delegated", func() error { return nil }); err != nil {
 		t.Fatal(err)

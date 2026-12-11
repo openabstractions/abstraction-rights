@@ -14,7 +14,7 @@ import (
 // deadline, not to the 500 ms bound a caller without a deadline gets.
 func TestPolicyReadFollowsTheCallersDeadline(t *testing.T) {
 	f := newMetaFixture(t)
-	f.enroll(t, MetaRuleLapse)
+	f.enroll(t, 0)
 	path, err := syscall.UTF16PtrFromString(f.p.path)
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +58,7 @@ func TestPolicyReadFollowsTheCallersDeadline(t *testing.T) {
 // deadline (above).
 func TestAnACLDeniedPolicyReadFailsFast(t *testing.T) {
 	f := newMetaFixture(t)
-	f.enroll(t, MetaRuleLapse)
+	f.enroll(t, 0)
 	if err := f.p.Set(f.appA, decisionAction, "content", true); err != nil {
 		t.Fatal(err)
 	}

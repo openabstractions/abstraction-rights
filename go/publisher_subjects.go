@@ -143,15 +143,18 @@ func samePublisher(a, b identity.Publisher) bool {
 // names none or is signed by OA's own publisher.
 func (p *DecisionPolicy) peerPublisher(peer *identity.Peer) (string, bool) {
 	subject, ok := identity.PublisherSubjectOf(peer)
-	if !ok {
+	if !ok || p.isOwnPublisher(subject) {
 		return "", false
 	}
-	if own, ok := p.ownPublisher(); ok {
-		if named, parsed := identity.ParsePublisherSubject(subject); !parsed || samePublisher(named, own) {
-			return "", false
-		}
-	}
 	return subject, true
+}
+
+func (p *DecisionPolicy) isOwnPublisher(subject string) bool {
+	if own, ok := p.ownPublisher(); ok {
+		named, parsed := identity.ParsePublisherSubject(subject)
+		return !parsed || samePublisher(named, own)
+	}
+	return false
 }
 
 // publisherFor is the publisher subject of s, a native path subject: the
@@ -187,7 +190,18 @@ func (p *DecisionPolicy) publisherFor(ctx context.Context, s wire.Subject) (stri
 // answers the publisher subject when the program lies in a recorded root,
 // whose denies and Blocks then still decide, and the path otherwise. For
 // an unclear conversion, the hold uses both subjects and cannot permit.
+//
+// An unsigned program's path is first checked against its image pin: a
+// re-pin removes the earlier image's permits before a
+// conversion could move them.
 func (p *DecisionPolicy) ruleSubject(ctx context.Context, s wire.Subject, meta bool) ruleSubjectBinding {
+	moved := nativePathSubject(s) && p.deferredNativeDecision(ctx, s) == nil && p.imagePinMoved(ctx, s)
+	binding := p.publisherRuleSubject(ctx, s, meta)
+	binding.imageMoved = moved && binding.rule == binding.caller
+	return binding
+}
+
+func (p *DecisionPolicy) publisherRuleSubject(ctx context.Context, s wire.Subject, meta bool) ruleSubjectBinding {
 	binding := ruleSubjectBinding{caller: s, rule: s}
 	if p.deferredNativeDecision(ctx, s) != nil {
 		binding.preparationNeeded = true
@@ -198,8 +212,14 @@ func (p *DecisionPolicy) ruleSubject(ctx context.Context, s wire.Subject, meta b
 	}
 	publisher, ok := p.publisherFor(ctx, s)
 	if !ok {
-		binding.publisherUnproved = true
-		return p.observePublisherHold(binding)
+		// A kept binding decides as a proven publisher does: rules the
+		// person wrote on the path since, Blocks included, convert first.
+		bound, kept := p.developerKeepsBinding(ctx, s)
+		if !kept {
+			binding.publisherUnproved = true
+			return p.observePublisherHold(binding)
+		}
+		publisher = bound.Program
 	}
 	target := wire.Subject{Account: s.Account, Program: publisher}
 	binding.publisher = target
@@ -259,6 +279,9 @@ type ruleSubjectBinding struct {
 	moveStopped       bool
 	publisherUnproved bool
 	preparationNeeded bool
+	// imageMoved turns the caller's own permits off: its path is pinned to
+	// another image. Its Blocks still decide.
+	imageMoved bool
 }
 
 // observePublisherHold also runs after the rules read, so an unclear move
@@ -530,12 +553,7 @@ func samePathName(a, b string) bool { return a == b || identity.SamePathName(a, 
 
 // underRoot reports whether program lies inside root, by canonical name.
 func underRoot(program, root string) bool {
-	program, root = filepath.Clean(program), filepath.Clean(root)
-	rel, err := filepath.Rel(root, program)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return false
-	}
-	return samePathName(filepath.Join(root, rel), program)
+	return identity.PathNameWithin(filepath.Clean(program), filepath.Clean(root))
 }
 
 // installRoot is the folder a program's updates stay inside: the parent of
@@ -581,4 +599,34 @@ func sharedFolder(folder string) bool {
 		}
 	}
 	return false
+}
+
+// developerKeepsBinding is the publisher subject whose rules still decide
+// for s when an unsigned image runs at a path a publisher took over: the peer proves s and is
+// unsigned, the path lies under the binding's install root, and the host's
+// NewImageKeepsRules vouches for the program (a developer machine, OA's
+// protected install folder, an admin-only program). Everywhere else the
+// path keeps only its own rules.
+func (p *DecisionPolicy) developerKeepsBinding(ctx context.Context, s wire.Subject) (wire.Subject, bool) {
+	if p.NewImageKeepsRules == nil {
+		return wire.Subject{}, false
+	}
+	peer := BoundPeer(ctx)
+	if peer == nil || !unsignedPeer(peer) {
+		return wire.Subject{}, false
+	}
+	if bound, err := enforce.SubjectFromPeer(peer); err != nil {
+		return wire.Subject{}, false
+	} else if n, err := NormalizeDecisionSubject(bound); err != nil || n != s {
+		return wire.Subject{}, false
+	}
+	f, _, err := p.readDecisionAdmitted(ctx)
+	if err != nil {
+		return wire.Subject{}, false
+	}
+	bound, ok := publisherBound(f, s)
+	if !ok || !installedUnder(f, s, bound.Program) || !p.NewImageKeepsRules(s.Program) {
+		return wire.Subject{}, false
+	}
+	return bound, true
 }

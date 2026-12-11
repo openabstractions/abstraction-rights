@@ -19,7 +19,7 @@ func TestPermitAdmissionAllLegacyWritersAndRevocation(t *testing.T) {
 	for _, writer := range []string{"set", "operator", "grouped", "responder"} {
 		t.Run(writer, func(t *testing.T) {
 			f := newMetaFixture(t)
-			f.enroll(t, MetaRuleLapse)
+			f.enroll(t, 0)
 			prepared, guarded := 0, 0
 			refused := errors.New("receiver changed")
 			if err := f.p.ConfigurePermitAdmission(decisionAction, func(_ context.Context, s wire.Subject, selection wire.PermissionSelection) (func() error, error) {

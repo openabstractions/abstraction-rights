@@ -313,6 +313,33 @@ func selectorTTL(ms int64) time.Duration {
 	}
 	return time.Duration(ms) * time.Millisecond
 }
+func (r *selectorOperatorReceiver) EditSelectorRules(edit wire.SelectorRulesEdit) (wire.SelectorRulesResult, error) {
+	by, err := r.authorizeDirect()
+	if err != nil {
+		return wire.SelectorRulesResult{Outcome: operatorPolicyError(err)}, nil
+	}
+	for _, rule := range edit.Set {
+		if rule.Subject.Account != r.host.owner {
+			return wire.SelectorRulesResult{Outcome: wire.PolicyEditOutcomeForbidden}, nil
+		}
+	}
+	for _, key := range edit.Remove {
+		if key.Subject.Account != r.host.owner {
+			return wire.SelectorRulesResult{Outcome: wire.PolicyEditOutcomeForbidden}, nil
+		}
+	}
+	if !r.host.SelectorAvailable() {
+		return wire.SelectorRulesResult{Outcome: wire.PolicyEditOutcomeUnavailable}, nil
+	}
+	result, err := r.host.policy.EditSelectorRulesContext(r.ctx, edit, by, func() error {
+		_, err := r.authorizeDirect()
+		return err
+	})
+	if err != nil {
+		return wire.SelectorRulesResult{Outcome: operatorPolicyError(err)}, nil
+	}
+	return result, nil
+}
 func (r *selectorOperatorReceiver) SetSelectorRule(expected string, rule wire.SelectorRule, ttlMS int64, why string) (wire.SelectorEdit, error) {
 	return r.edit(rule.Subject, func(by wire.Subject, authorize func() error) (wire.SelectorEdit, error) {
 		return r.host.policy.SetSelectorRuleContext(r.ctx, expected, rule, rights.RuleEdit{By: by, TTL: selectorTTL(ttlMS), Why: why}, authorize)

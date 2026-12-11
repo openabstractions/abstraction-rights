@@ -64,6 +64,8 @@ type decisionRule struct {
 	Expires     string       `json:"expires,omitempty"`
 	QuestionID  string       `json:"answer_question_id,omitempty"`
 	HostBinding string       `json:"host_binding,omitempty"`
+	Connect     string       `json:"connect,omitempty"`
+	ConnectSlot uint8        `json:"connect_slot,omitempty"`
 }
 type registeredAction struct {
 	Action string       `json:"action"`
@@ -81,10 +83,14 @@ type decisionFile struct {
 	BundleOrigins          []storedBundleOrigin   `json:"bundle_origins,omitempty"`
 	AppliedTypedAnswers    []string               `json:"applied_typed_answers,omitempty"`
 	DefaultSwitches        []defaultSwitch        `json:"default_switches,omitempty"`
+	AppliedConnects        []string               `json:"applied_connects,omitempty"`
+	MigratedConnects       []string               `json:"migrated_connects,omitempty"`
 	// PublisherBindings are the paths whose rules a publisher subject took
 	// over and the install roots that subject's programs run from
 	// (RIGHTS-A8).
 	PublisherBindings []publisherBinding `json:"publisher_bindings,omitempty"`
+	// ImagePins are the images unsigned programs' path permits belong to.
+	ImagePins []imagePin `json:"image_pins,omitempty"`
 	// AuditHead is the audit chain's last entry, committed with the state it
 	// records (ruling 49.2). Like Order it is no part of the revision.
 	AuditHead *AuditHead `json:"audit_head,omitempty"`
@@ -175,6 +181,11 @@ type DecisionPolicy struct {
 	// programs, whose peers keep their path subjects (RIGHTS-A8). Nil reads
 	// the signature of the service's own program once.
 	OwnPublisher func() (identity.Publisher, bool)
+	// NewImageKeepsRules, when set before sharing, is asked once per re-pin
+	// of an unsigned program's path (image_pins.go): yes keeps every rule
+	// of the path, permits and Blocks, for the new image, as a same-signer
+	// update does. Nil answers no.
+	NewImageKeepsRules func(program string) bool
 	// Audit receives every rights change before it commits (RIGHTS-R28). Load
 	// sets the file log beside the state file; a host may replace it before
 	// sharing, and nil records nothing.
@@ -194,6 +205,7 @@ type DecisionPolicy struct {
 	own        identity.Publisher
 	ownOK      bool
 	publishers publisherMemory
+	images     imageMemory
 	// changed holds the functions OnChange added, each called after every
 	// committed change and at every rule's expiry; changedMu guards the
 	// slice, never a call.
@@ -820,6 +832,7 @@ func (p *DecisionPolicy) decodeDecision(data []byte) (decisionFile, error) {
 		if !validStoredSubject(r.Subject) || (remoteSubject(r.Subject) || boxSubject(r.Subject) || publisherSubject(r.Subject)) && IsMetaRule(r.Action, r.Resource) || !validStoredActor(r.SetBy) || !ValidDecisionQuery(r.Action, r.Resource) ||
 			!slices.Contains(catalogue, r.Action) || key <= last || !validStamp(r.SetAt) || !validWhy(r.Why) ||
 			(r.Expires != "" && !validStamp(r.Expires)) ||
+			!validConnectProvenance(r) ||
 			(r.HostBinding != "" && (version < 9 || !validRuleHostBinding(r.Resource, r.Permit, r.HostBinding))) ||
 			(r.QuestionID != "" && (!boundedDecisionString(r.QuestionID, 128) || !r.Permit || IsMetaRule(r.Action, r.Resource) || f.Profile == previousDecisionProfile)) {
 			return f, errors.New("rights: invalid/duplicate rule")
@@ -828,6 +841,12 @@ func (p *DecisionPolicy) decodeDecision(data []byte) (decisionFile, error) {
 	}
 	if e := validPublisherBindings(f.PublisherBindings); e != nil {
 		return f, e
+	}
+	if e := validImagePins(f.ImagePins); e != nil {
+		return f, e
+	}
+	if !validAppliedConnects(f.AppliedConnects) || !validAppliedConnects(f.MigratedConnects) {
+		return f, errors.New("rights: invalid Connect receipts")
 	}
 	canonical, e := json.Marshal(f)
 	if e != nil || !bytes.Equal(data, canonical) {
@@ -917,7 +936,7 @@ func (p *DecisionPolicy) readDecisionContext(ctx context.Context) (decisionFile,
 // DecisionReadBudget. Its caller owns a read or work admission.
 func (p *DecisionPolicy) readDecisionAdmitted(ctx context.Context) (file decisionFile, revision string, failure error) {
 	defer func() {
-		if failure != nil {
+		if failure != nil && ctx.Value(unloggedReadKey{}) == nil {
 			p.logUnavailable("read", failure)
 		}
 	}()
@@ -931,12 +950,13 @@ func (p *DecisionPolicy) readDecisionAdmitted(ctx context.Context) (file decisio
 	if f, revision, ok := p.decoded.get(data, definitionDigest); ok {
 		return f, revision, nil
 	}
+	aliased := storedShortNames(data)
 	f, e := p.decodeDecision(data)
 	if e != nil {
 		return f, "", e
 	}
 	revision = p.revision(f)
-	p.decoded.put(data, f, revision, definitionDigest)
+	p.decoded.put(data, f, revision, definitionDigest, aliased)
 	return f, revision, nil
 }
 
@@ -979,11 +999,11 @@ func (p *DecisionPolicy) readDecisionBytes(ctx context.Context) ([]byte, error) 
 	return data, e
 }
 
-// decodedState is the last decision state a read decoded, reused for the same
-// bytes for at most StoredKeyReuse: decoding validates every rule and
-// resolves stored spellings shaped like a short alias, which a read of
-// unchanged bytes under the same immutable definition digest need not repeat
-// more often than a stored program's file identity is read again. Catalogue
+// decodedState is the last decision state a read decoded, reused while the
+// bytes and the definition digest stay the same. Decoding reads no filesystem
+// except to resolve a stored spelling shaped like a short alias; a state with
+// such a spelling is reused for at most StoredKeyReuse, as often as a stored
+// program's file identity is read again. Catalogue
 // replacement before Serve changes validation and the effective revision.
 // Readers never change a decoded state.
 type decodedState struct {
@@ -993,12 +1013,14 @@ type decodedState struct {
 	revision         string
 	definitionDigest string
 	read             time.Time
+	aliased          bool
+	decodes          int
 }
 
 func (c *decodedState) get(data []byte, definitionDigest string) (decisionFile, string, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if data == nil || c.data == nil || c.definitionDigest != definitionDigest || time.Since(c.read) >= StoredKeyReuse || !bytes.Equal(c.data, data) {
+	if data == nil || c.data == nil || c.definitionDigest != definitionDigest || c.aliased && time.Since(c.read) >= StoredKeyReuse || !bytes.Equal(c.data, data) {
 		return decisionFile{}, "", false
 	}
 	return c.f, c.revision, true
@@ -1012,13 +1034,26 @@ func (c *decodedState) reset() {
 	c.data = nil
 }
 
-func (c *decodedState) put(data []byte, f decisionFile, revision, definitionDigest string) {
+func (c *decodedState) put(data []byte, f decisionFile, revision, definitionDigest string, aliased bool) {
 	if data == nil {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.data, c.f, c.revision, c.definitionDigest, c.read = data, f, revision, definitionDigest, time.Now()
+	c.data, c.f, c.revision, c.definitionDigest, c.read, c.aliased = data, f, revision, definitionDigest, time.Now(), aliased
+	c.decodes++
+}
+
+// storedShortNames reports whether the state's bytes may hold a program
+// spelling shaped like a short (8.3) alias: a tilde followed by a digit. It
+// errs towards true, which only shortens reuse.
+func storedShortNames(data []byte) bool {
+	for i := 0; i+1 < len(data); i++ {
+		if data[i] == '~' && data[i+1] >= '0' && data[i+1] <= '9' {
+			return true
+		}
+	}
+	return false
 }
 
 // change runs edit as one locked change of the state file.
@@ -1147,6 +1182,8 @@ type ruleChange struct {
 	missing     error
 	questionID  string
 	hostBinding string
+	connect     string
+	connectSlot uint8
 }
 
 func (p *DecisionPolicy) editDecision(subject wire.Subject, action, resource string, permit *bool) error {
@@ -1381,29 +1418,16 @@ func applyDecisionRule(f *decisionFile, s wire.Subject, action, resource string,
 		}
 		others = func() []decisionRule { return slices.DeleteFunc(slices.Clone(f.Rules), named) }
 	}
-	// A class-scoped meta-rule carries the permits its holder wrote
-	// (RIGHTS-R16): its end removes them, and a new expiry moves them.
-	var oldMeta *decisionRule
-	if IsMetaRule(action, resource) {
-		if err := validMetaEdit(action, resource, change.permit, change.ttl); err != nil {
-			return false, err
-		}
-		if r, found := liveMeta(f.Rules, s, change.at, programs); found {
-			oldMeta = &r
-		}
-	}
 	if change.permit == nil {
 		if len(matches) == 0 {
 			return false, change.missing
 		}
 		f.Rules = others()
-		if oldMeta != nil {
-			cascadeMeta(f, *oldMeta, nil, programs)
-		}
 		pruneExpired(f, change.at)
 		return true, nil
 	}
-	r := decisionRule{Subject: s, Action: action, Resource: resource, Permit: *change.permit, SetBy: change.by, SetAt: stamp(change.at), Why: change.why, QuestionID: change.questionID, HostBinding: change.hostBinding}
+	r := decisionRule{Subject: s, Action: action, Resource: resource, Permit: *change.permit, SetBy: change.by, SetAt: stamp(change.at),
+		Why: change.why, QuestionID: change.questionID, HostBinding: change.hostBinding, Connect: change.connect, ConnectSlot: change.connectSlot}
 	if change.ttl > 0 {
 		r.Expires = stamp(change.at.Add(change.ttl))
 	}
@@ -1411,7 +1435,7 @@ func applyDecisionRule(f *decisionFile, s wire.Subject, action, resource string,
 		old := f.Rules[matches[0]]
 		same := old.Permit == r.Permit && old.HostBinding == r.HostBinding && !expired(old, change.at)
 		if change.exact {
-			same = same && old.Why == r.Why && old.Expires == r.Expires
+			same = same && old.Why == r.Why && old.Expires == r.Expires && old.Connect == r.Connect
 		}
 		if same {
 			return false, nil
@@ -1424,9 +1448,6 @@ func applyDecisionRule(f *decisionFile, s wire.Subject, action, resource string,
 			return false, errors.New("rights: rule capacity reached")
 		}
 		f.Rules = append(f.Rules, r)
-	}
-	if oldMeta != nil {
-		cascadeMeta(f, *oldMeta, &r, programs)
 	}
 	pruneKeep(f, key, change.at)
 	slices.SortFunc(f.Rules, func(a, b decisionRule) int { return strings.Compare(ruleKey(a), ruleKey(b)) })

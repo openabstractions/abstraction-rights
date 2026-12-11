@@ -267,9 +267,8 @@ RESOURCE_ACTIONS = ["abstraction.storage/content.read", "abstraction.storage/con
 
 @dataclasses.dataclass(kw_only=True)
 class Request:
-    """Deprecated native token-service request descriptor. Removal is scheduled for
-    Train B (expected 0.9.0), W2-01a.1, under TD13/TD57's stored-state and
-    declared outside-adopter retirement conditions. Secret/token/admin remain
+    """Deprecated native token-service request descriptor. It is kept while stored
+    state or an outside adopter still uses it. Secret/token/admin remain
     credential inputs checked by the service; request text never substitutes for
     native peer identity. This descriptor does not replace the existing
     handwritten line transport."""
@@ -313,12 +312,11 @@ class HoldMetadata:
 
 @dataclasses.dataclass(kw_only=True)
 class ResponseMetadata:
-    """Deprecated native token-service response descriptor. Removal is scheduled
-    for Train B (expected 0.9.0), W2-01a.1, under TD13/TD57's stored-state and
-    declared outside-adopter retirement conditions. Own response fields are
-    projected without native Seen evidence. Any nonempty code/error is refusal,
-    including unknown codes. This is a common descriptor, not a replacement
-    legacy Response codec or generated service client."""
+    """Deprecated native token-service response descriptor. It is kept while stored
+    state or an outside adopter still uses it. Own response fields are projected
+    without native Seen evidence. Any nonempty code/error is refusal, including
+    unknown codes. This is a common descriptor, not a replacement legacy
+    Response codec or generated service client."""
 
     code: str = ""
     error: str = ""
@@ -356,7 +354,7 @@ class Subject:
 class Decision:
     """A point-in-time policy decision. Only permitted allows an enforcement point
     to proceed. denied is an explicit exact deny; not_granted has no unexpired
-    exact rule; unknown_action is outside the current catalogue. Evaluated
+    exact rule; unknown_action is outside the registered actions. Evaluated
     permitted/denied/not_granted/unknown_action decisions carry an opaque
     revision observed with that decision. Errors carry none. No lease, token,
     cached permission lifetime or human consent is conveyed."""
@@ -386,9 +384,10 @@ class RefusalDetail:
     <owner>/<name>; question the pending question's id; credential the
     credential's name; retry_after_ms the earliest useful retry in milliseconds,
     omitted when zero. Stop asking is denied with ask none. Current carriers
-    include config@2, messages@1, registry@3, endpoint@2 and chat@3, declared in
-    config.thrift, messages.thrift, registration.thrift and inference.thrift.
-    Other services adopt it in their scheduled versions."""
+    include config@2, messages@1, registry@3, endpoint@2, chat@3 and models@1,
+    declared in config.thrift, messages.thrift, registration.thrift,
+    inference.thrift and models.thrift. Other services adopt it in their
+    scheduled versions."""
 
     source: RefusalSource | str = ""
     decision: RefusalDecision | None = None
@@ -401,12 +400,12 @@ class RefusalDetail:
 
 @dataclasses.dataclass(kw_only=True)
 class PolicyRule:
-    """One exact policy rule. Subject is the administrative target, never caller
-    proof. Account is 1..128 UTF-8 bytes; program is a normalized absolute path
-    up to 4096 bytes; action is 1..128 bytes and belongs to the current
-    catalogue; resource is 1..1024 bytes. All strings exclude control
-    characters. permit=false is an explicit deny; revocation removes the exact
-    rule and restores not_granted."""
+    """One exact rule. Subject is the administrative target, never caller proof.
+    Account is 1..128 UTF-8 bytes; program is a normalized absolute path up to
+    4096 bytes; action is 1..128 bytes and belongs to the current catalogue;
+    resource is 1..1024 bytes. All strings exclude control characters.
+    permit=false is an explicit deny; revocation removes the exact rule and
+    restores not_granted."""
 
     subject: Subject = dataclasses.field(default_factory=Subject)
     action: str = ""
@@ -517,9 +516,9 @@ class CatalogEntry:
 
 @dataclasses.dataclass(kw_only=True)
 class ActionDescription:
-    """Operator-declared description of a stable app feature. feature_app names the
-    described app, never the grant/decision subject. app_label and description
-    are trimmed control-free UTF-8 text of 1..128 and 1..512 bytes.
+    """An operator's description of a stable application feature. feature_app names
+    the described app, never the grant/decision subject. app_label and
+    description are trimmed control-free UTF-8 text of 1..128 and 1..512 bytes.
     declared_risk is trimmed 1..32 bytes of display metadata: routine,
     sensitive, administrative and unknown align existing words; unfamiliar words
     have unknown interpretation. Risk text changes no authorization, question
@@ -825,8 +824,8 @@ class SelectorPermissionDefinition:
     """Full key is definition.action plus definition.resource_profile.
     Service-owned collection/all_effect state membership and present/future
     meaning. Only actually served receiving selectors are advertised. Existing
-    PermissionDefinition.first_use remains the legacy projection; new selector
-    first use uses first_use_selectors."""
+    PermissionDefinition.first_use remains the deprecated projection; new
+    selector first use uses first_use_selectors."""
 
     definition: PermissionDefinition = dataclasses.field(default_factory=PermissionDefinition)
     label: str = ""
@@ -952,6 +951,39 @@ class SelectorEdit:
     revision: str = ""
     current: list[SelectorRuleRecord] = dataclasses.field(default_factory=list)
     bundle_origin: BundleOrigin | None = None
+
+
+@dataclasses.dataclass(kw_only=True)
+class SelectorRuleKey:
+    """Exact retained rule key. When supplied, origin restricts removal to the edit
+    that wrote the rule."""
+
+    subject: Subject = dataclasses.field(default_factory=Subject)
+    selection: PermissionSelection = dataclasses.field(default_factory=PermissionSelection)
+    origin: str = ""
+
+
+@dataclasses.dataclass(kw_only=True)
+class SelectorRulesEdit:
+    """One revision-guarded edit of at most 64 total rules across subjects."""
+
+    expected_revision: str = ""
+    set: list[SelectorRule] = dataclasses.field(default_factory=list)
+    remove: list[SelectorRuleKey] = dataclasses.field(default_factory=list)
+    why: str = ""
+
+
+@dataclasses.dataclass(kw_only=True)
+class SelectorRulesResult:
+    """The service assigns an origin to rules it sets. A remove whose rule has
+    since changed counts as kept."""
+
+    outcome: PolicyEditOutcome | None = None
+    revision: str = ""
+    set: int = 0
+    removed: int = 0
+    kept: int = 0
+    origin: str = ""
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -1153,6 +1185,11 @@ class _SelectorAuthorizationCheckBatchForArguments:
 class _SelectorAuthorizationCheckLegacyOperationForArguments:
     subject: Subject = dataclasses.field(default_factory=Subject)
     request: LegacyOperationRequest = dataclasses.field(default_factory=LegacyOperationRequest)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _SelectorAuthorizationOperatorEditSelectorRulesArguments:
+    edit: SelectorRulesEdit = dataclasses.field(default_factory=SelectorRulesEdit)
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -1378,6 +1415,11 @@ class _SelectorAuthorizationCheckBatchForResult:
 @dataclasses.dataclass(kw_only=True)
 class _SelectorAuthorizationCheckLegacyOperationForResult:
     value: Decision = dataclasses.field(default_factory=Decision)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _SelectorAuthorizationOperatorEditSelectorRulesResult:
+    value: SelectorRulesResult = dataclasses.field(default_factory=SelectorRulesResult)
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -3168,6 +3210,136 @@ def _write_selector_edit(out, v, depth):
     out += b"}"
 
 
+def _write_selector_rule_key(out, v, depth):
+    if isinstance(v.origin, str):
+        _size = len(v.origin.encode("utf-8", "surrogatepass"))
+        if _size != 0 and (_size < 1 or _size > 128): raise Refusal("bad_value", 0)
+    if isinstance(v.origin, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.origin): raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "subject")
+    out += b": "
+    _write_subject(out, v.subject, depth + 1)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "selection")
+    out += b": "
+    _write_permission_selection(out, v.selection, depth + 1)
+    if v.origin:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "origin")
+        out += b": "
+        _esc(out, v.origin)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_selector_rules_edit(out, v, depth):
+    if isinstance(v.expected_revision, str):
+        _size = len(v.expected_revision.encode("utf-8", "surrogatepass"))
+        if _size > 128: raise Refusal("bad_value", 0)
+    if isinstance(v.expected_revision, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.expected_revision): raise Refusal("bad_value", 0)
+    if isinstance(v.set, list):
+        _size = len(v.set)
+        if _size > 64: raise Refusal("bad_value", 0)
+    if isinstance(v.remove, list):
+        _size = len(v.remove)
+        if _size > 64: raise Refusal("bad_value", 0)
+    if isinstance(v.why, str):
+        _size = len(v.why.encode("utf-8", "surrogatepass"))
+        if _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.why, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.why): raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "expected_revision")
+    out += b": "
+    _esc(out, v.expected_revision)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "set")
+    out += b": "
+    _write_list(out, v.set, depth + 1, _write_selector_rule)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "remove")
+    out += b": "
+    _write_list(out, v.remove, depth + 1, _write_selector_rule_key)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "why")
+    out += b": "
+    _esc(out, v.why)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_selector_rules_result(out, v, depth):
+    if isinstance(v.revision, str):
+        _size = len(v.revision.encode("utf-8", "surrogatepass"))
+        if _size > 128: raise Refusal("bad_value", 0)
+    if isinstance(v.revision, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.revision): raise Refusal("bad_value", 0)
+    if type(v.set) is not int: raise Refusal("wrong_type", 0)
+    if v.set < 0 or v.set > 64: raise Refusal("bad_value", 0)
+    if type(v.removed) is not int: raise Refusal("wrong_type", 0)
+    if v.removed < 0 or v.removed > 64: raise Refusal("bad_value", 0)
+    if type(v.kept) is not int: raise Refusal("wrong_type", 0)
+    if v.kept < 0 or v.kept > 64: raise Refusal("bad_value", 0)
+    if isinstance(v.origin, str):
+        _size = len(v.origin.encode("utf-8", "surrogatepass"))
+        if _size > 128: raise Refusal("bad_value", 0)
+    if isinstance(v.origin, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.origin): raise Refusal("bad_value", 0)
+    _closed_enum(PolicyEditOutcome, v.outcome)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "outcome")
+    out += b": "
+    _esc(out, v.outcome)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "revision")
+    out += b": "
+    _esc(out, v.revision)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "set")
+    out += b": "
+    _num(out, v.set)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "removed")
+    out += b": "
+    _num(out, v.removed)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "kept")
+    out += b": "
+    _num(out, v.kept)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "origin")
+    out += b": "
+    _esc(out, v.origin)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
 def _write_legacy_operation_request(out, v, depth):
     out += b"{"
     out += b"\n"
@@ -3793,6 +3965,18 @@ def _write_oa_selector_authorization_check_legacy_operation_for_arguments(out, v
     _esc(out, "request")
     out += b": "
     _write_legacy_operation_request(out, v.request, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_selector_authorization_operator_edit_selector_rules_arguments(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "edit")
+    out += b": "
+    _write_selector_rules_edit(out, v.edit, depth + 1)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -4426,6 +4610,18 @@ def _write_oa_selector_authorization_check_legacy_operation_for_result(out, v, d
     _esc(out, "value")
     out += b": "
     _write_decision(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_selector_authorization_operator_edit_selector_rules_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_selector_rules_result(out, v.value, depth + 1)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -7746,6 +7942,203 @@ def _read_selector_edit(r):
     return v
 
 
+def _read_selector_rule_key(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = SelectorRuleKey()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "subject":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.subject = _read_subject(r)
+            elif key == "selection":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.selection = _read_permission_selection(r)
+            elif key == "origin":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.origin = r.string()
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 3 != 3:
+        raise r.refuse("missing_field")
+    _size = len(v.origin.encode("utf-8", "surrogatepass"))
+    if _size != 0 and (_size < 1 or _size > 128): raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.origin): raise r.refuse("bad_value")
+    return v
+
+
+def _read_selector_rules_edit(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = SelectorRulesEdit()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "expected_revision":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.expected_revision = r.string()
+            elif key == "set":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.set = _read_list(r, _read_selector_rule)
+            elif key == "remove":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.remove = _read_list(r, _read_selector_rule_key)
+            elif key == "why":
+                if seen & 8:
+                    raise r.refuse("duplicate_field")
+                seen |= 8
+                v.why = r.string()
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 15 != 15:
+        raise r.refuse("missing_field")
+    _size = len(v.expected_revision.encode("utf-8", "surrogatepass"))
+    if _size > 128: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.expected_revision): raise r.refuse("bad_value")
+    _size = len(v.set)
+    if _size > 64: raise r.refuse("bad_value")
+    _size = len(v.remove)
+    if _size > 64: raise r.refuse("bad_value")
+    _size = len(v.why.encode("utf-8", "surrogatepass"))
+    if _size > 256: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.why): raise r.refuse("bad_value")
+    return v
+
+
+def _read_selector_rules_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = SelectorRulesResult()
+    seen = 0
+    r.ws()
+    unknown_keys = set()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "outcome":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.outcome = r.string()
+            elif key == "revision":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.revision = r.string()
+            elif key == "set":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.set = r.integer(-9223372036854775808, 9223372036854775807)
+            elif key == "removed":
+                if seen & 8:
+                    raise r.refuse("duplicate_field")
+                seen |= 8
+                v.removed = r.integer(-9223372036854775808, 9223372036854775807)
+            elif key == "kept":
+                if seen & 16:
+                    raise r.refuse("duplicate_field")
+                seen |= 16
+                v.kept = r.integer(-9223372036854775808, 9223372036854775807)
+            elif key == "origin":
+                if seen & 32:
+                    raise r.refuse("duplicate_field")
+                seen |= 32
+                v.origin = r.string()
+            else:
+                if key in unknown_keys:
+                    raise r.refuse("duplicate_key")
+                unknown_keys.add(key)
+                r.skip_value()
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 63 != 63:
+        raise r.refuse("missing_field")
+    _size = len(v.revision.encode("utf-8", "surrogatepass"))
+    if _size > 128: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.revision): raise r.refuse("bad_value")
+    if v.set < 0 or v.set > 64: raise r.refuse("bad_value")
+    if v.removed < 0 or v.removed > 64: raise r.refuse("bad_value")
+    if v.kept < 0 or v.kept > 64: raise r.refuse("bad_value")
+    _size = len(v.origin.encode("utf-8", "surrogatepass"))
+    if _size > 128: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.origin): raise r.refuse("bad_value")
+    try:
+        v.outcome = PolicyEditOutcome(v.outcome)
+    except ValueError:
+        raise r.refuse("bad_enum") from None
+    return v
+
+
 def _read_legacy_operation_request(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -9135,6 +9528,45 @@ def _read_oa_selector_authorization_check_legacy_operation_for_arguments(r):
     r.pos += 1
     r.depth -= 1
     if seen & 3 != 3:
+        raise r.refuse("missing_field")
+    return v
+
+
+def _read_oa_selector_authorization_operator_edit_selector_rules_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _SelectorAuthorizationOperatorEditSelectorRulesArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "edit":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.edit = _read_selector_rules_edit(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
         raise r.refuse("missing_field")
     return v
 
@@ -10824,6 +11256,45 @@ def _read_oa_selector_authorization_check_legacy_operation_for_result(r):
     return v
 
 
+def _read_oa_selector_authorization_operator_edit_selector_rules_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _SelectorAuthorizationOperatorEditSelectorRulesResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_selector_rules_result(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
 def _read_oa_selector_authorization_operator_list_selector_rules_result(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -11195,6 +11666,9 @@ _JSON_RECORDS = {
     SelectorRulePage: (_write_selector_rule_page, _read_selector_rule_page),
     SelectorRuleRead: (_write_selector_rule_read, _read_selector_rule_read),
     SelectorEdit: (_write_selector_edit, _read_selector_edit),
+    SelectorRuleKey: (_write_selector_rule_key, _read_selector_rule_key),
+    SelectorRulesEdit: (_write_selector_rules_edit, _read_selector_rules_edit),
+    SelectorRulesResult: (_write_selector_rules_result, _read_selector_rules_result),
     LegacyOperationRequest: (_write_legacy_operation_request, _read_legacy_operation_request),
 }
 
@@ -11606,6 +12080,9 @@ _SERVICE_RECORDS = {
     "SelectorRulePage": (SelectorRulePage, [("outcome", "enum", "never"), ("revision", "string", "never"), ("records", "list<SelectorRuleRecord>", "never"), ("next", "string", "never"), ("complete", "bool", "never"), ]),
     "SelectorRuleRead": (SelectorRuleRead, [("outcome", "enum", "never"), ("revision", "string", "never"), ("record", "SelectorRuleRecord", "absent"), ]),
     "SelectorEdit": (SelectorEdit, [("outcome", "enum", "never"), ("revision", "string", "never"), ("current", "list<SelectorRuleRecord>", "never"), ("bundle_origin", "BundleOrigin", "absent"), ]),
+    "SelectorRuleKey": (SelectorRuleKey, [("subject", "Subject", "never"), ("selection", "PermissionSelection", "never"), ("origin", "string", "absent"), ]),
+    "SelectorRulesEdit": (SelectorRulesEdit, [("expected_revision", "string", "never"), ("set", "list<SelectorRule>", "never"), ("remove", "list<SelectorRuleKey>", "never"), ("why", "string", "never"), ]),
+    "SelectorRulesResult": (SelectorRulesResult, [("outcome", "enum", "never"), ("revision", "string", "never"), ("set", "i64", "never"), ("removed", "i64", "never"), ("kept", "i64", "never"), ("origin", "string", "never"), ]),
     "LegacyOperationRequest": (LegacyOperationRequest, [("legacy_action", "string", "never"), ("legacy_resource", "string", "never"), ("concrete_operation", "ConcreteResource", "absent"), ]),
     "OAAuthorizationDecideForAtLeastRevisionArguments": (_AuthorizationDecideForAtLeastRevisionArguments, [("subject", "Subject", "never"), ("action", "string", "never"), ("resource", "string", "never"), ("at_least_revision", "string", "never"), ]),
     "OAAuthorizationListActionDescriptionsArguments": (_AuthorizationListActionDescriptionsArguments, [("cursor", "string", "never"), ("limit", "i64", "never"), ]),
@@ -11636,6 +12113,7 @@ _SERVICE_RECORDS = {
     "OASelectorAuthorizationCheckBatchArguments": (_SelectorAuthorizationCheckBatchArguments, [("request", "CheckBatchRequest", "never"), ]),
     "OASelectorAuthorizationCheckBatchForArguments": (_SelectorAuthorizationCheckBatchForArguments, [("subject", "Subject", "never"), ("request", "CheckBatchRequest", "never"), ]),
     "OASelectorAuthorizationCheckLegacyOperationForArguments": (_SelectorAuthorizationCheckLegacyOperationForArguments, [("subject", "Subject", "never"), ("request", "LegacyOperationRequest", "never"), ]),
+    "OASelectorAuthorizationOperatorEditSelectorRulesArguments": (_SelectorAuthorizationOperatorEditSelectorRulesArguments, [("edit", "SelectorRulesEdit", "never"), ]),
     "OASelectorAuthorizationOperatorListSelectorRulesArguments": (_SelectorAuthorizationOperatorListSelectorRulesArguments, [("cursor", "string", "never"), ("limit", "i64", "never"), ]),
     "OASelectorAuthorizationOperatorReadSelectorRuleArguments": (_SelectorAuthorizationOperatorReadSelectorRuleArguments, [("subject", "Subject", "never"), ("selection", "PermissionSelection", "never"), ]),
     "OASelectorAuthorizationOperatorSetSelectorRuleArguments": (_SelectorAuthorizationOperatorSetSelectorRuleArguments, [("expected_revision", "string", "never"), ("rule", "SelectorRule", "never"), ("ttl_ms", "i64", "never"), ("why", "string", "never"), ]),
@@ -11676,6 +12154,7 @@ _SERVICE_RECORDS = {
     "OASelectorAuthorizationCheckBatchResult": (_SelectorAuthorizationCheckBatchResult, [("value", "BatchDecision", "never"), ]),
     "OASelectorAuthorizationCheckBatchForResult": (_SelectorAuthorizationCheckBatchForResult, [("value", "BatchDecision", "never"), ]),
     "OASelectorAuthorizationCheckLegacyOperationForResult": (_SelectorAuthorizationCheckLegacyOperationForResult, [("value", "Decision", "never"), ]),
+    "OASelectorAuthorizationOperatorEditSelectorRulesResult": (_SelectorAuthorizationOperatorEditSelectorRulesResult, [("value", "SelectorRulesResult", "never"), ]),
     "OASelectorAuthorizationOperatorListSelectorRulesResult": (_SelectorAuthorizationOperatorListSelectorRulesResult, [("value", "SelectorRulePage", "never"), ]),
     "OASelectorAuthorizationOperatorReadSelectorRuleResult": (_SelectorAuthorizationOperatorReadSelectorRuleResult, [("value", "SelectorRuleRead", "never"), ]),
     "OASelectorAuthorizationOperatorSetSelectorRuleResult": (_SelectorAuthorizationOperatorSetSelectorRuleResult, [("value", "SelectorEdit", "never"), ]),
@@ -11691,7 +12170,7 @@ class Authorization:
     """General exact-rule authorization decision point with a bounded, registrable
     catalogue and persistence. Unknown, absent, unspecified, expired, failed and
     refused decisions never permit. Explicitly authorized operator configuration
-    registers actions and grants/revokes exact rules; no serialized awake lease
+    registers actions and grants/revokes exact rules; no serialized wake lease
     is introduced."""
 
     def decide_for_at_least_revision(self, subject: Subject, action: str, resource: str, at_least_revision: str) -> RevisionDecision:
@@ -11916,7 +12395,7 @@ class AuthorizationOperator:
     operator callback is required; nil refuses. Policy denial is forbidden;
     callback/storage failure is unavailable. No caller credential, verified flag
     or provider path is accepted. Resource services remain the receiving
-    enforcement points. Legacy bearer and awake lease behavior is separate."""
+    enforcement points. Deprecated bearer and wake lease behavior is separate."""
 
     def observe_policy(self, after: str, wait_ms: int) -> PolicyObservation:
         """Under existing operator authority, wait 0..30000ms for policy
@@ -11980,7 +12459,7 @@ class AuthorizationOperator:
         """Atomically remove one exact rule if the revision matches. The next fresh
         decision observes successful revocation. A failed/uncertain reply claims
         no successful revocation; inspect current state before another intent.
-        It does not cancel an existing connection-owned awake lease."""
+        It does not cancel an existing connection-owned wake lease."""
         raise NotImplementedError
 
     def stop_answerer(self, expected_revision: str, answerer: Subject, also_revoke_grants: bool) -> PolicyEdit:
@@ -12784,7 +13263,7 @@ class SelectorAuthorization:
 
     def check_batch_for(self, subject: Subject, request: CheckBatchRequest) -> BatchDecision:
         """Decide a subject's typed permissions as CheckBatch does. The receiving
-        host must designate the calling program as the enforcer of every
+        runtime must designate the calling program as the enforcer of every
         requested permission and of the collection admission; otherwise
         forbidden. Subject and caller belong to the runtime's own account, and
         subject is the enforcer's assertion. Asks nobody and writes nothing."""
@@ -13006,6 +13485,12 @@ class SelectorAuthorizationOperator:
     occurrence. Existing operator@1 completion records are preserved with their
     original semantics."""
 
+    def edit_selector_rules(self, edit: SelectorRulesEdit) -> SelectorRulesResult:
+        """Set and remove a batch of rules at one observed revision. A removal with
+        an origin leaves a later replacement in place. The Panel window's edit
+        only (RIGHTS-O17)."""
+        raise NotImplementedError
+
     def list_selector_rules(self, cursor: str, limit: int) -> SelectorRulePage:
         """List every typed rule with its setter, time, reason, expiry and bundle
         origin. Operator programs only. A page binds one policy revision."""
@@ -13060,6 +13545,16 @@ class SelectorAuthorizationOperatorClient(SelectorAuthorizationOperator):
 
     def __init__(self, transport):
         self._transport = transport
+
+    def edit_selector_rules(self, edit: SelectorRulesEdit) -> SelectorRulesResult:
+        _service_check("SelectorRulesEdit", edit)
+        _args = _SelectorAuthorizationOperatorEditSelectorRulesArguments()
+        _args.edit = edit
+        _arguments = _service_encode(_write_oa_selector_authorization_operator_edit_selector_rules_arguments, _args, 1)
+        _service_decode(_read_oa_selector_authorization_operator_edit_selector_rules_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.rights/operator@2", "EditSelectorRules", _arguments), "abstraction.rights/operator@2", "EditSelectorRules")
+        _result = _service_decode(_read_oa_selector_authorization_operator_edit_selector_rules_result, _payload, 1)
+        return _result.value
 
     def list_selector_rules(self, cursor: str, limit: int) -> SelectorRulePage:
         _service_check("string", cursor)
@@ -13209,6 +13704,8 @@ class SelectorAuthorizationOperatorDispatcher:
         request = _service_payload(frame)
         if request.service != "abstraction.rights/operator@2":
             raise DispatchError("unknown_service")
+        if request.method == "EditSelectorRules":
+            raise DispatchError("wrong_mode")
         if request.method == "ListSelectorRules":
             raise DispatchError("wrong_mode")
         if request.method == "ReadSelectorRule":
@@ -13238,6 +13735,9 @@ class SelectorAuthorizationOperatorDispatcher:
             return _service_reply(request, "", DispatchError("unknown_service"))
         token = _CALL.set(_call_context(request, closed))
         try:
+            if request.method == "EditSelectorRules":
+                args = _service_decode(_read_oa_selector_authorization_operator_edit_selector_rules_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_edit_selector_rules(args))
             if request.method == "ListSelectorRules":
                 args = _service_decode(_read_oa_selector_authorization_operator_list_selector_rules_arguments, request.arguments, 1)
                 return _service_reply(request, self._invoke_list_selector_rules(args))
@@ -13268,6 +13768,17 @@ class SelectorAuthorizationOperatorDispatcher:
         finally:
             _CALL.reset(token)
         return _service_reply(request, "", failure)
+
+    def _invoke_edit_selector_rules(self, args):
+        try:
+            result = self.handler.edit_selector_rules(args.edit)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.rights/operator@2", "EditSelectorRules")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_SelectorAuthorizationOperatorEditSelectorRulesResult, _write_oa_selector_authorization_operator_edit_selector_rules_result, _read_oa_selector_authorization_operator_edit_selector_rules_result, "SelectorRulesResult", result)
+        return payload
 
     def _invoke_list_selector_rules(self, args):
         try:
@@ -13409,6 +13920,9 @@ _NAMED_RECORDS = {
     "SelectorRulePage": (SelectorRulePage, [("outcome", "enum", "never"), ("revision", "string", "never"), ("records", "list<SelectorRuleRecord>", "never"), ("next", "string", "never"), ("complete", "bool", "never"), ]),
     "SelectorRuleRead": (SelectorRuleRead, [("outcome", "enum", "never"), ("revision", "string", "never"), ("record", "SelectorRuleRecord", "absent"), ]),
     "SelectorEdit": (SelectorEdit, [("outcome", "enum", "never"), ("revision", "string", "never"), ("current", "list<SelectorRuleRecord>", "never"), ("bundle_origin", "BundleOrigin", "absent"), ]),
+    "SelectorRuleKey": (SelectorRuleKey, [("subject", "Subject", "never"), ("selection", "PermissionSelection", "never"), ("origin", "string", "absent"), ]),
+    "SelectorRulesEdit": (SelectorRulesEdit, [("expected_revision", "string", "never"), ("set", "list<SelectorRule>", "never"), ("remove", "list<SelectorRuleKey>", "never"), ("why", "string", "never"), ]),
+    "SelectorRulesResult": (SelectorRulesResult, [("outcome", "enum", "never"), ("revision", "string", "never"), ("set", "i64", "never"), ("removed", "i64", "never"), ("kept", "i64", "never"), ("origin", "string", "never"), ]),
     "LegacyOperationRequest": (LegacyOperationRequest, [("legacy_action", "string", "never"), ("legacy_resource", "string", "never"), ("concrete_operation", "ConcreteResource", "absent"), ]),
 }
 
@@ -13654,6 +14168,18 @@ def _check_selector_rule_read(v, depth=0, limit=_DEPTH_LIMIT):
 
 def _check_selector_edit(v, depth=0, limit=_DEPTH_LIMIT):
     _named_check("SelectorEdit", v, depth, min(limit, _DEPTH_LIMIT))
+
+
+def _check_selector_rule_key(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("SelectorRuleKey", v, depth, min(limit, _DEPTH_LIMIT))
+
+
+def _check_selector_rules_edit(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("SelectorRulesEdit", v, depth, min(limit, _DEPTH_LIMIT))
+
+
+def _check_selector_rules_result(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("SelectorRulesResult", v, depth, min(limit, _DEPTH_LIMIT))
 
 
 def _check_legacy_operation_request(v, depth=0, limit=_DEPTH_LIMIT):
@@ -15332,6 +15858,111 @@ def encode_selector_edit(v):
 
 def decode_selector_edit(data):
     v, n = _decode_selector_edit_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
+def _decode_selector_rule_key_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_selector_rule_key(r)
+    return v, r.pos
+
+
+def _encode_selector_rule_key_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_selector_rule_key(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_selector_rule_key(out, v, depth)
+    _decode_selector_rule_key_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_selector_rule_key(v):
+    return _encode_selector_rule_key_at(v, 0) + "\n".encode()
+
+
+def decode_selector_rule_key(data):
+    v, n = _decode_selector_rule_key_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
+def _decode_selector_rules_edit_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_selector_rules_edit(r)
+    return v, r.pos
+
+
+def _encode_selector_rules_edit_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_selector_rules_edit(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_selector_rules_edit(out, v, depth)
+    _decode_selector_rules_edit_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_selector_rules_edit(v):
+    return _encode_selector_rules_edit_at(v, 0) + "\n".encode()
+
+
+def decode_selector_rules_edit(data):
+    v, n = _decode_selector_rules_edit_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
+def _decode_selector_rules_result_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_selector_rules_result(r)
+    return v, r.pos
+
+
+def _encode_selector_rules_result_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_selector_rules_result(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_selector_rules_result(out, v, depth)
+    _decode_selector_rules_result_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_selector_rules_result(v):
+    return _encode_selector_rules_result_at(v, 0) + "\n".encode()
+
+
+def decode_selector_rules_result(data):
+    v, n = _decode_selector_rules_result_at(data, 0, _DEPTH_LIMIT)
     r = _Reader(bytes(data))
     r.pos = n
     r.ws()

@@ -58,7 +58,7 @@ func (p *DecisionPolicy) sameSelector(r selectorRule, s wire.Subject, selection 
 }
 func (p *DecisionPolicy) publicSelectorRecord(f decisionFile, r selectorRule) wire.SelectorRuleRecord {
 	v := wire.SelectorRuleRecord{Rule: wire.SelectorRule{Subject: r.Subject, Selection: cloneSelection(r.Selection), Permit: r.Permit}, SetBy: r.SetBy, SetAt: r.SetAt, Why: r.Why, Expires: r.Expires}
-	if r.OriginID != "" {
+	if r.OriginID != "" && !validSelectorEditOrigin(r.OriginID) {
 		for _, o := range f.BundleOrigins {
 			if o.ID == r.OriginID {
 				x := wire.BundleOrigin{ID: o.ID, Expansion: cloneExpansion(o.Expansion)}
@@ -92,13 +92,20 @@ func (p *DecisionPolicy) validateSelectorState(f decisionFile) error {
 	catalog := p.catalogue(f)
 	for _, r := range f.SelectorRules {
 		key := selectorRuleKey(r)
-		if !validStoredSubject(r.Subject) || remoteSubject(r.Subject) && r.Selection.Selector.Kind != wire.ResourceSelectorKindOne || !validStoredActor(r.SetBy) || !validStamp(r.SetAt) || !validWhy(r.Why) || r.Expires != "" && !validStamp(r.Expires) || !slices.Contains(catalog, r.Selection.Permission.Action) || p.Definitions == nil || !p.Definitions.ValidStoredSelection(r.Selection) || key <= previous || r.OriginID != "" && (!r.Permit || !origins[r.OriginID]) || r.QuestionID != "" && (!r.Permit || !validAnswerID(r.QuestionID)) {
+		if !validStoredSubject(r.Subject) || remoteSubject(r.Subject) && r.Selection.Selector.Kind != wire.ResourceSelectorKindOne || !validStoredActor(r.SetBy) || !validStamp(r.SetAt) || !validWhy(r.Why) || r.Expires != "" && !validStamp(r.Expires) || !slices.Contains(catalog, r.Selection.Permission.Action) || p.Definitions == nil || !p.Definitions.ValidStoredSelection(r.Selection) || key <= previous || !validSelectorOrigin(r, origins) || r.QuestionID != "" && (!r.Permit || !validAnswerID(r.QuestionID)) {
 			return errors.New("rights: invalid selector state")
 		}
 		previous = key
 	}
 	return nil
 }
+func validSelectorOrigin(r selectorRule, bundles map[string]bool) bool {
+	if validSelectorEditOrigin(r.OriginID) {
+		return r.QuestionID == "" && r.Expires == ""
+	}
+	return r.OriginID == "" || r.Permit && bundles[r.OriginID]
+}
+
 func pruneSelectorState(f *decisionFile, now time.Time) {
 	f.SelectorRules = slices.DeleteFunc(f.SelectorRules, func(r selectorRule) bool { return selectorExpired(r, now) })
 	if len(f.SelectorRules) == 0 {
@@ -208,6 +215,17 @@ func (p *DecisionPolicy) CheckBatchContext(ctx context.Context, subject wire.Sub
 // blocked target names. Normal CheckBatch collection admission keeps One blocks
 // as per-concrete restrictions. Both paths use the shared owner and one snapshot.
 func (p *DecisionPolicy) CheckPermissionEffectContext(ctx context.Context, effect wire.PermissionEffect, expected string) wire.BatchDecision {
+	return p.checkPermissionEffect(ctx, effect, expected, true)
+}
+
+// CheckExplicitPermissionEffectContext admits only stored, effective rules.
+// The receiving surface uses it when an account default does not stand in
+// for a person's exact Allow.
+func (p *DecisionPolicy) CheckExplicitPermissionEffectContext(ctx context.Context, effect wire.PermissionEffect, expected string) wire.BatchDecision {
+	return p.checkPermissionEffect(ctx, effect, expected, false)
+}
+
+func (p *DecisionPolicy) checkPermissionEffect(ctx context.Context, effect wire.PermissionEffect, expected string, useDefaults bool) wire.BatchDecision {
 	finish := p.lifetime.beginRead()
 	if finish == nil {
 		return wire.BatchDecision{Outcome: wire.BatchCheckOutcomeUnavailable, Outcomes: []wire.DecisionOutcome{}}
@@ -234,9 +252,12 @@ func (p *DecisionPolicy) CheckPermissionEffectContext(ctx context.Context, effec
 	binding = p.observePublisherHold(binding)
 	now := p.now()
 	out := wire.BatchDecision{Outcome: wire.BatchCheckOutcomeChecked, Revision: revision, Outcomes: make([]wire.DecisionOutcome, len(effect.Selections))}
-	elevated := everyActionTyped{p: p, ctx: ctx, f: f, s: s}
+	var elevated *everyActionTyped
+	if useDefaults {
+		elevated = &everyActionTyped{p: p, ctx: ctx, f: f, s: s}
+	}
 	for i, selection := range effect.Selections {
-		outcome, ok := p.typedDecisionForBinding(f, revision, binding, selection, now, &elevated, true)
+		outcome, ok := p.typedDecisionForBinding(f, revision, binding, selection, now, elevated, true)
 		if !ok {
 			// RIGHTS-R26 with RIGHTS-R19: an unevaluable Block refuses the
 			// whole admission, with no outcomes and no revision.
@@ -340,7 +361,13 @@ func (p *DecisionPolicy) typedDecisionForBinding(f decisionFile, revision string
 		} else {
 			outcome, ok = p.typedDecision(f, revision, subject, selection.Permission, selection.Selector.Target, collection, now)
 		}
-		outcome = elevated.apply(selection.Permission.Action, outcome)
+		if outcome == wire.DecisionOutcomePermitted && binding.imageMoved && subject == binding.caller {
+			// The path's permits belong to another image.
+			outcome = wire.DecisionOutcomeNotGranted
+		}
+		if elevated != nil {
+			outcome = elevated.apply(selection.Permission.Action, outcome)
+		}
 		if consent {
 			if binding.held {
 				if outcome == wire.DecisionOutcomeUnknownAction {
@@ -675,7 +702,7 @@ func (p *DecisionPolicy) legacyOperationExplained(ctx context.Context, f decisio
 	if binding.preparationNeeded {
 		return legacyExplanation{DecisionExplanation: wire.DecisionExplanation{Outcome: wire.DecisionOutcomeUnavailable}}
 	}
-	rule := p.legacyOperationExplainedFor(ctx, f, revision, s, binding.rule, req, now, binding.held)
+	rule := p.legacyOperationExplainedFor(ctx, f, revision, s, binding.rule, req, now, binding.held, binding.imageMoved)
 	if !binding.held {
 		return rule
 	}
@@ -687,7 +714,7 @@ func (p *DecisionPolicy) legacyOperationExplained(ctx context.Context, f decisio
 			return legacyExplanation{DecisionExplanation: wire.DecisionExplanation{Outcome: wire.DecisionOutcomeUnavailable}}
 		}
 	}
-	path := p.legacyOperationExplainedFor(ctx, f, revision, s, binding.caller, req, now, true)
+	path := p.legacyOperationExplainedFor(ctx, f, revision, s, binding.caller, req, now, true, binding.imageMoved)
 	switch outcome := heldPublisherOutcome(path.Outcome, rule.Outcome); {
 	case outcome == wire.DecisionOutcomeUnavailable || binding.moveStopped && outcome != wire.DecisionOutcomeDenied && outcome != wire.DecisionOutcomeUnknownAction:
 		return legacyExplanation{DecisionExplanation: wire.DecisionExplanation{Outcome: wire.DecisionOutcomeUnavailable}}
@@ -712,7 +739,7 @@ func heldPublisherOutcome(path, publisher wire.DecisionOutcome) wire.DecisionOut
 	}
 }
 
-func (p *DecisionPolicy) legacyOperationExplainedFor(ctx context.Context, f decisionFile, revision string, s, rule wire.Subject, req wire.LegacyOperationRequest, now time.Time, held bool) legacyExplanation {
+func (p *DecisionPolicy) legacyOperationExplainedFor(ctx context.Context, f decisionFile, revision string, s, rule wire.Subject, req wire.LegacyOperationRequest, now time.Time, held, imageMoved bool) legacyExplanation {
 	out := legacyExplanation{DecisionExplanation: wire.DecisionExplanation{Outcome: wire.DecisionOutcomeNotGranted, PolicyRevision: revision, Source: decisionSource(wire.DecisionSourceNone)}}
 	if !slices.Contains(p.catalogue(f), req.LegacyAction) {
 		out.Outcome = wire.DecisionOutcomeUnknownAction
@@ -732,6 +759,10 @@ func (p *DecisionPolicy) legacyOperationExplainedFor(ctx context.Context, f deci
 		}
 		r, found, bindingKnown, mismatch := p.decidingHostRule(ctx, f, subject, req.LegacyAction, req.LegacyResource, now, p.decisionKeys(revision, subject.Program))
 		live := found && !expired(r, now)
+		if live && r.Permit && imageMoved && subject == s {
+			// The path's permits belong to another image.
+			live = false
+		}
 		if !bindingKnown || !evaluated && (!held || !live || r.Permit) {
 			// RIGHTS-R26: a refusal carries no revision, source or name
 			// (RIGHTS-E2, RIGHTS-O14).

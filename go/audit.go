@@ -116,6 +116,11 @@ func withAuditCause(ctx context.Context, cause string) context.Context {
 	return context.WithValue(ctx, auditCauseKey{}, cause)
 }
 
+// AuditCause is the cause of the edit ctx carries: AuditCauseImage for an
+// image pin's revocation, AuditCauseEdit when none is named. BeforeRemoval
+// reads it to tell a revocation from the person's own removal.
+func AuditCause(ctx context.Context) string { return auditCause(ctx) }
+
 func auditCause(ctx context.Context) string {
 	if c, ok := ctx.Value(auditCauseKey{}).(string); ok && c != "" {
 		return c
@@ -249,6 +254,16 @@ func auditChanges(b, a decisionFile, cause string) ([]AuditChange, error) {
 	diff("rule", rules(b), rules(a))
 	diff("typed_rule", typed(b), typed(a))
 	diff("default_switch", switches(b), switches(a))
+	if cause == AuditCauseDeveloperMachine {
+		pins := func(f decisionFile) map[string]json.RawMessage {
+			m := map[string]json.RawMessage{}
+			for _, pin := range f.ImagePins {
+				m[imagePinKey(pin)] = raw(pin)
+			}
+			return m
+		}
+		diff("image_pin", pins(b), pins(a))
+	}
 	if failed != nil {
 		return nil, failed
 	}

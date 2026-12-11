@@ -794,9 +794,8 @@ inline constexpr std::string_view kLegacyExactResourceProfile{"abstraction.right
 
 inline const std::vector<std::string> kResourceActions = {"abstraction.storage/content.read", "abstraction.storage/content.write", "abstraction.job/acceptance.submit", "abstraction.job/acceptance.cancel", "abstraction.config/user.replace", "abstraction.logging/history.read", "abstraction.model/lookup", "abstraction.router/inventory.read", "abstraction.router/route", "abstraction.storage/content.observe", "abstraction.storage/content.remove"};
 
-// Deprecated native token-service request descriptor. Removal is scheduled for
-// Train B (expected 0.9.0), W2-01a.1, under TD13/TD57's stored-state and
-// declared outside-adopter retirement conditions. Secret/token/admin remain
+// Deprecated native token-service request descriptor. It is kept while stored
+// state or an outside adopter still uses it. Secret/token/admin remain
 // credential inputs checked by the service; request text never substitutes for
 // native peer identity. This descriptor does not replace the existing
 // handwritten line transport.
@@ -834,12 +833,11 @@ struct HoldMetadata {
     std::string since;
 };
 
-// Deprecated native token-service response descriptor. Removal is scheduled for
-// Train B (expected 0.9.0), W2-01a.1, under TD13/TD57's stored-state and
-// declared outside-adopter retirement conditions. Own response fields are
-// projected without native Seen evidence. Any nonempty code/error is refusal,
-// including unknown codes. This is a common descriptor, not a replacement
-// legacy Response codec or generated service client.
+// Deprecated native token-service response descriptor. It is kept while stored
+// state or an outside adopter still uses it. Own response fields are projected
+// without native Seen evidence. Any nonempty code/error is refusal, including
+// unknown codes. This is a common descriptor, not a replacement legacy Response
+// codec or generated service client.
 struct ResponseMetadata {
     std::string code;
     std::string error;
@@ -873,7 +871,7 @@ struct Subject {
 
 // A point-in-time policy decision. Only permitted allows an enforcement point
 // to proceed. denied is an explicit exact deny; not_granted has no unexpired
-// exact rule; unknown_action is outside the current catalogue. Evaluated
+// exact rule; unknown_action is outside the registered actions. Evaluated
 // permitted/denied/not_granted/unknown_action decisions carry an opaque
 // revision observed with that decision. Errors carry none. No lease, token,
 // cached permission lifetime or human consent is conveyed.
@@ -899,9 +897,10 @@ struct RevisionDecision {
 // <owner>/<name>; question the pending question's id; credential the
 // credential's name; retry_after_ms the earliest useful retry in milliseconds,
 // omitted when zero. Stop asking is denied with ask none. Current carriers
-// include config@2, messages@1, registry@3, endpoint@2 and chat@3, declared in
-// config.thrift, messages.thrift, registration.thrift and inference.thrift.
-// Other services adopt it in their scheduled versions.
+// include config@2, messages@1, registry@3, endpoint@2, chat@3 and models@1,
+// declared in config.thrift, messages.thrift, registration.thrift,
+// inference.thrift and models.thrift. Other services adopt it in their
+// scheduled versions.
 struct RefusalDetail {
     std::string source;
     RefusalDecision decision{};
@@ -912,10 +911,10 @@ struct RefusalDetail {
     std::int64_t retry_after_ms = 0;
 };
 
-// One exact policy rule. Subject is the administrative target, never caller
-// proof. Account is 1..128 UTF-8 bytes; program is a normalized absolute path
-// up to 4096 bytes; action is 1..128 bytes and belongs to the current
-// catalogue; resource is 1..1024 bytes. All strings exclude control characters.
+// One exact rule. Subject is the administrative target, never caller proof.
+// Account is 1..128 UTF-8 bytes; program is a normalized absolute path up to
+// 4096 bytes; action is 1..128 bytes and belongs to the current catalogue;
+// resource is 1..1024 bytes. All strings exclude control characters.
 // permit=false is an explicit deny; revocation removes the exact rule and
 // restores not_granted.
 struct PolicyRule {
@@ -1013,10 +1012,10 @@ struct CatalogEntry {
     std::string registered_at;
 };
 
-// Operator-declared description of a stable app feature. feature_app names the
-// described app, never the grant/decision subject. app_label and description
-// are trimmed control-free UTF-8 text of 1..128 and 1..512 bytes. declared_risk
-// is trimmed 1..32 bytes of display metadata: routine, sensitive,
+// An operator's description of a stable application feature. feature_app names
+// the described app, never the grant/decision subject. app_label and
+// description are trimmed control-free UTF-8 text of 1..128 and 1..512 bytes.
+// declared_risk is trimmed 1..32 bytes of display metadata: routine, sensitive,
 // administrative and unknown align existing words; unfamiliar words have
 // unknown interpretation. Risk text changes no authorization, question tier or
 // answerer authority. Metadata establishes no code behavior or vendor trust.
@@ -1280,8 +1279,8 @@ struct BatchDecision {
 // Full key is definition.action plus definition.resource_profile. Service-owned
 // collection/all_effect state membership and present/future meaning. Only
 // actually served receiving selectors are advertised. Existing
-// PermissionDefinition.first_use remains the legacy projection; new selector
-// first use uses first_use_selectors.
+// PermissionDefinition.first_use remains the deprecated projection; new
+// selector first use uses first_use_selectors.
 struct SelectorPermissionDefinition {
     PermissionDefinition definition;
     std::string label;
@@ -1393,6 +1392,33 @@ struct SelectorEdit {
     std::optional<BundleOrigin> bundle_origin;
 };
 
+// Exact retained rule key. When supplied, origin restricts removal to the edit
+// that wrote the rule.
+struct SelectorRuleKey {
+    Subject subject;
+    PermissionSelection selection;
+    std::string origin;
+};
+
+// One revision-guarded edit of at most 64 total rules across subjects.
+struct SelectorRulesEdit {
+    std::string expected_revision;
+    std::vector<SelectorRule> set;
+    std::vector<SelectorRuleKey> remove;
+    std::string why;
+};
+
+// The service assigns an origin to rules it sets. A remove whose rule has since
+// changed counts as kept.
+struct SelectorRulesResult {
+    PolicyEditOutcome outcome{};
+    std::string revision;
+    std::int64_t set = 0;
+    std::int64_t removed = 0;
+    std::int64_t kept = 0;
+    std::string origin;
+};
+
 // Old exact authority plus an optional receiver-known concrete effect. Trusted
 // compiled capability equivalence validates the supplied effect against this
 // old operation and its fixed collection. Original legacy authority and live
@@ -1414,9 +1440,10 @@ struct LegacyOperationRequest {
 // <owner>/<name>; question the pending question's id; credential the
 // credential's name; retry_after_ms the earliest useful retry in milliseconds,
 // omitted when zero. Stop asking is denied with ask none. Current carriers
-// include config@2, messages@1, registry@3, endpoint@2 and chat@3, declared in
-// config.thrift, messages.thrift, registration.thrift and inference.thrift.
-// Other services adopt it in their scheduled versions.
+// include config@2, messages@1, registry@3, endpoint@2, chat@3 and models@1,
+// declared in config.thrift, messages.thrift, registration.thrift,
+// inference.thrift and models.thrift. Other services adopt it in their
+// scheduled versions.
 struct EndpointRefusalDetail {
     std::string source;
     EndpointRefusalDecision decision{};
@@ -1788,6 +1815,10 @@ struct OASelectorAuthorizationCheckLegacyOperationForArguments {
     LegacyOperationRequest request;
 };
 
+struct OASelectorAuthorizationOperatorEditSelectorRulesArguments {
+    SelectorRulesEdit edit;
+};
+
 struct OASelectorAuthorizationOperatorListSelectorRulesArguments {
     std::string cursor;
     std::int64_t limit = 0;
@@ -1973,6 +2004,10 @@ struct OASelectorAuthorizationCheckLegacyOperationForResult {
     Decision value;
 };
 
+struct OASelectorAuthorizationOperatorEditSelectorRulesResult {
+    SelectorRulesResult value;
+};
+
 struct OASelectorAuthorizationOperatorListSelectorRulesResult {
     SelectorRulePage value;
 };
@@ -2052,6 +2087,9 @@ inline void enc_selector_rule_record(std::string&, const SelectorRuleRecord&, in
 inline void enc_selector_rule_page(std::string&, const SelectorRulePage&, int);
 inline void enc_selector_rule_read(std::string&, const SelectorRuleRead&, int);
 inline void enc_selector_edit(std::string&, const SelectorEdit&, int);
+inline void enc_selector_rule_key(std::string&, const SelectorRuleKey&, int);
+inline void enc_selector_rules_edit(std::string&, const SelectorRulesEdit&, int);
+inline void enc_selector_rules_result(std::string&, const SelectorRulesResult&, int);
 inline void enc_legacy_operation_request(std::string&, const LegacyOperationRequest&, int);
 inline void enc_endpoint_refusal_detail(std::string&, const EndpointRefusalDetail&, int);
 inline void enc_endpoint_producer_check(std::string&, const EndpointProducerCheck&, int);
@@ -2087,6 +2125,7 @@ inline void enc_oa_selector_authorization_list_permission_bundles_arguments(std:
 inline void enc_oa_selector_authorization_check_batch_arguments(std::string&, const OASelectorAuthorizationCheckBatchArguments&, int);
 inline void enc_oa_selector_authorization_check_batch_for_arguments(std::string&, const OASelectorAuthorizationCheckBatchForArguments&, int);
 inline void enc_oa_selector_authorization_check_legacy_operation_for_arguments(std::string&, const OASelectorAuthorizationCheckLegacyOperationForArguments&, int);
+inline void enc_oa_selector_authorization_operator_edit_selector_rules_arguments(std::string&, const OASelectorAuthorizationOperatorEditSelectorRulesArguments&, int);
 inline void enc_oa_selector_authorization_operator_list_selector_rules_arguments(std::string&, const OASelectorAuthorizationOperatorListSelectorRulesArguments&, int);
 inline void enc_oa_selector_authorization_operator_read_selector_rule_arguments(std::string&, const OASelectorAuthorizationOperatorReadSelectorRuleArguments&, int);
 inline void enc_oa_selector_authorization_operator_set_selector_rule_arguments(std::string&, const OASelectorAuthorizationOperatorSetSelectorRuleArguments&, int);
@@ -2127,6 +2166,7 @@ inline void enc_oa_selector_authorization_list_permission_bundles_result(std::st
 inline void enc_oa_selector_authorization_check_batch_result(std::string&, const OASelectorAuthorizationCheckBatchResult&, int);
 inline void enc_oa_selector_authorization_check_batch_for_result(std::string&, const OASelectorAuthorizationCheckBatchForResult&, int);
 inline void enc_oa_selector_authorization_check_legacy_operation_for_result(std::string&, const OASelectorAuthorizationCheckLegacyOperationForResult&, int);
+inline void enc_oa_selector_authorization_operator_edit_selector_rules_result(std::string&, const OASelectorAuthorizationOperatorEditSelectorRulesResult&, int);
 inline void enc_oa_selector_authorization_operator_list_selector_rules_result(std::string&, const OASelectorAuthorizationOperatorListSelectorRulesResult&, int);
 inline void enc_oa_selector_authorization_operator_read_selector_rule_result(std::string&, const OASelectorAuthorizationOperatorReadSelectorRuleResult&, int);
 inline void enc_oa_selector_authorization_operator_set_selector_rule_result(std::string&, const OASelectorAuthorizationOperatorSetSelectorRuleResult&, int);
@@ -3874,6 +3914,120 @@ inline void enc_selector_edit(std::string& out, const SelectorEdit& v, int depth
     out += '}';
 }
 
+inline void enc_selector_rule_key(std::string& out, const SelectorRuleKey& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.origin.size()); n != 0 && (n < 1ULL || n > 128ULL)) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.origin.size(); ++i) { const auto c = static_cast<unsigned char>(v.origin[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.origin.size() && static_cast<unsigned char>(v.origin[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "subject");
+    out += ": ";
+    enc_subject(out, v.subject, depth + 1);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "selection");
+    out += ": ";
+    enc_permission_selection(out, v.selection, depth + 1);
+    if (!v.origin.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "origin");
+        out += ": ";
+        esc(out, v.origin);
+    }
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_selector_rules_edit(std::string& out, const SelectorRulesEdit& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.expected_revision.size()); n > 128ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.expected_revision.size(); ++i) { const auto c = static_cast<unsigned char>(v.expected_revision[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.expected_revision.size() && static_cast<unsigned char>(v.expected_revision[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (const auto n = static_cast<std::uint64_t>(v.set.size()); n > 64ULL) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.remove.size()); n > 64ULL) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.why.size()); n > 256ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.why.size(); ++i) { const auto c = static_cast<unsigned char>(v.why[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.why.size() && static_cast<unsigned char>(v.why[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "expected_revision");
+    out += ": ";
+    esc(out, v.expected_revision);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "set");
+    out += ": ";
+    enc_list<SelectorRule>(out, v.set, depth + 1, enc_selector_rule);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "remove");
+    out += ": ";
+    enc_list<SelectorRuleKey>(out, v.remove, depth + 1, enc_selector_rule_key);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "why");
+    out += ": ";
+    esc(out, v.why);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_selector_rules_result(std::string& out, const SelectorRulesResult& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.revision.size()); n > 128ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.revision.size(); ++i) { const auto c = static_cast<unsigned char>(v.revision[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.revision.size() && static_cast<unsigned char>(v.revision[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (v.set < 0LL || v.set > 64LL) throw Refusal("bad_value",0);
+    if (v.removed < 0LL || v.removed > 64LL) throw Refusal("bad_value",0);
+    if (v.kept < 0LL || v.kept > 64LL) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.origin.size()); n > 128ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.origin.size(); ++i) { const auto c = static_cast<unsigned char>(v.origin[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.origin.size() && static_cast<unsigned char>(v.origin[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (wire_name(v.outcome).empty()) throw Refusal("bad_enum", 0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out += ": ";
+    esc(out, std::string(wire_name(v.outcome)));
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "revision");
+    out += ": ";
+    esc(out, v.revision);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "set");
+    out += ": ";
+    num(out, v.set);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "removed");
+    out += ": ";
+    num(out, v.removed);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "kept");
+    out += ": ";
+    num(out, v.kept);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "origin");
+    out += ": ";
+    esc(out, v.origin);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
 inline void enc_legacy_operation_request(std::string& out, const LegacyOperationRequest& v, int depth) {
     out += '{';
     out += '\n';
@@ -4753,6 +4907,18 @@ inline void enc_oa_selector_authorization_check_legacy_operation_for_arguments(s
     out += '}';
 }
 
+inline void enc_oa_selector_authorization_operator_edit_selector_rules_arguments(std::string& out, const OASelectorAuthorizationOperatorEditSelectorRulesArguments& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "edit");
+    out += ": ";
+    enc_selector_rules_edit(out, v.edit, depth + 1);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
 inline void enc_oa_selector_authorization_operator_list_selector_rules_arguments(std::string& out, const OASelectorAuthorizationOperatorListSelectorRulesArguments& v, int depth) {
     out += '{';
     out += '\n';
@@ -5385,6 +5551,18 @@ inline void enc_oa_selector_authorization_check_legacy_operation_for_result(std:
     out += '}';
 }
 
+inline void enc_oa_selector_authorization_operator_edit_selector_rules_result(std::string& out, const OASelectorAuthorizationOperatorEditSelectorRulesResult& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "value");
+    out += ": ";
+    enc_selector_rules_result(out, v.value, depth + 1);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
 inline void enc_oa_selector_authorization_operator_list_selector_rules_result(std::string& out, const OASelectorAuthorizationOperatorListSelectorRulesResult& v, int depth) {
     out += '{';
     out += '\n';
@@ -5978,6 +6156,9 @@ inline SelectorRuleRecord decode_selector_rule_record(Reader& r);
 inline SelectorRulePage decode_selector_rule_page(Reader& r);
 inline SelectorRuleRead decode_selector_rule_read(Reader& r);
 inline SelectorEdit decode_selector_edit(Reader& r);
+inline SelectorRuleKey decode_selector_rule_key(Reader& r);
+inline SelectorRulesEdit decode_selector_rules_edit(Reader& r);
+inline SelectorRulesResult decode_selector_rules_result(Reader& r);
 inline LegacyOperationRequest decode_legacy_operation_request(Reader& r);
 inline EndpointRefusalDetail decode_endpoint_refusal_detail(Reader& r);
 inline EndpointProducerCheck decode_endpoint_producer_check(Reader& r);
@@ -6013,6 +6194,7 @@ inline OASelectorAuthorizationListPermissionBundlesArguments decode_oa_selector_
 inline OASelectorAuthorizationCheckBatchArguments decode_oa_selector_authorization_check_batch_arguments(Reader& r);
 inline OASelectorAuthorizationCheckBatchForArguments decode_oa_selector_authorization_check_batch_for_arguments(Reader& r);
 inline OASelectorAuthorizationCheckLegacyOperationForArguments decode_oa_selector_authorization_check_legacy_operation_for_arguments(Reader& r);
+inline OASelectorAuthorizationOperatorEditSelectorRulesArguments decode_oa_selector_authorization_operator_edit_selector_rules_arguments(Reader& r);
 inline OASelectorAuthorizationOperatorListSelectorRulesArguments decode_oa_selector_authorization_operator_list_selector_rules_arguments(Reader& r);
 inline OASelectorAuthorizationOperatorReadSelectorRuleArguments decode_oa_selector_authorization_operator_read_selector_rule_arguments(Reader& r);
 inline OASelectorAuthorizationOperatorSetSelectorRuleArguments decode_oa_selector_authorization_operator_set_selector_rule_arguments(Reader& r);
@@ -6053,6 +6235,7 @@ inline OASelectorAuthorizationListPermissionBundlesResult decode_oa_selector_aut
 inline OASelectorAuthorizationCheckBatchResult decode_oa_selector_authorization_check_batch_result(Reader& r);
 inline OASelectorAuthorizationCheckBatchForResult decode_oa_selector_authorization_check_batch_for_result(Reader& r);
 inline OASelectorAuthorizationCheckLegacyOperationForResult decode_oa_selector_authorization_check_legacy_operation_for_result(Reader& r);
+inline OASelectorAuthorizationOperatorEditSelectorRulesResult decode_oa_selector_authorization_operator_edit_selector_rules_result(Reader& r);
 inline OASelectorAuthorizationOperatorListSelectorRulesResult decode_oa_selector_authorization_operator_list_selector_rules_result(Reader& r);
 inline OASelectorAuthorizationOperatorReadSelectorRuleResult decode_oa_selector_authorization_operator_read_selector_rule_result(Reader& r);
 inline OASelectorAuthorizationOperatorSetSelectorRuleResult decode_oa_selector_authorization_operator_set_selector_rule_result(Reader& r);
@@ -8621,6 +8804,174 @@ inline SelectorEdit decode_selector_edit(Reader& r) {
     return v;
 }
 
+inline SelectorRuleKey decode_selector_rule_key(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    SelectorRuleKey v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "subject") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.subject = decode_subject(r);
+            } else if (key == "selection") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.selection = decode_permission_selection(r);
+            } else if (key == "origin") {
+                if (seen & 4u) r.refuse("duplicate_field");
+                seen |= 4u;
+                v.origin = r.str();
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 3u) != 3u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.origin.size()); n != 0 && (n < 1ULL || n > 128ULL)) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.origin.size(); ++i) { const auto c = static_cast<unsigned char>(v.origin[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.origin.size() && static_cast<unsigned char>(v.origin[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    return v;
+}
+
+inline SelectorRulesEdit decode_selector_rules_edit(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    SelectorRulesEdit v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "expected_revision") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.expected_revision = r.str();
+            } else if (key == "set") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.set = decode_list<SelectorRule>(r, decode_selector_rule);
+            } else if (key == "remove") {
+                if (seen & 4u) r.refuse("duplicate_field");
+                seen |= 4u;
+                v.remove = decode_list<SelectorRuleKey>(r, decode_selector_rule_key);
+            } else if (key == "why") {
+                if (seen & 8u) r.refuse("duplicate_field");
+                seen |= 8u;
+                v.why = r.str();
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 15u) != 15u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.expected_revision.size()); n > 128ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.expected_revision.size(); ++i) { const auto c = static_cast<unsigned char>(v.expected_revision[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.expected_revision.size() && static_cast<unsigned char>(v.expected_revision[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (const auto n = static_cast<std::uint64_t>(v.set.size()); n > 64ULL) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.remove.size()); n > 64ULL) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.why.size()); n > 256ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.why.size(); ++i) { const auto c = static_cast<unsigned char>(v.why[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.why.size() && static_cast<unsigned char>(v.why[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    return v;
+}
+
+inline SelectorRulesResult decode_selector_rules_result(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    SelectorRulesResult v;
+    std::map<std::string, bool> unknown_keys;
+    std::optional<std::string> wire_outcome;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "outcome") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                wire_outcome = r.str();
+            } else if (key == "revision") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.revision = r.str();
+            } else if (key == "set") {
+                if (seen & 4u) r.refuse("duplicate_field");
+                seen |= 4u;
+                v.set = r.integer(INT64_MIN, INT64_MAX);
+            } else if (key == "removed") {
+                if (seen & 8u) r.refuse("duplicate_field");
+                seen |= 8u;
+                v.removed = r.integer(INT64_MIN, INT64_MAX);
+            } else if (key == "kept") {
+                if (seen & 16u) r.refuse("duplicate_field");
+                seen |= 16u;
+                v.kept = r.integer(INT64_MIN, INT64_MAX);
+            } else if (key == "origin") {
+                if (seen & 32u) r.refuse("duplicate_field");
+                seen |= 32u;
+                v.origin = r.str();
+            } else {
+                if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
+                r.skip_value();
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 63u) != 63u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.revision.size()); n > 128ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.revision.size(); ++i) { const auto c = static_cast<unsigned char>(v.revision[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.revision.size() && static_cast<unsigned char>(v.revision[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (v.set < 0LL || v.set > 64LL) r.refuse("bad_value");
+    if (v.removed < 0LL || v.removed > 64LL) r.refuse("bad_value");
+    if (v.kept < 0LL || v.kept > 64LL) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.origin.size()); n > 128ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.origin.size(); ++i) { const auto c = static_cast<unsigned char>(v.origin[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.origin.size() && static_cast<unsigned char>(v.origin[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (wire_outcome) {
+        const auto parsed = parse_policy_edit_outcome(*wire_outcome);
+        if (!parsed) r.refuse("bad_enum");
+        v.outcome = *parsed;
+    }
+    return v;
+}
+
 inline LegacyOperationRequest decode_legacy_operation_request(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
     r.enter();
@@ -10184,6 +10535,41 @@ inline OASelectorAuthorizationCheckLegacyOperationForArguments decode_oa_selecto
     return v;
 }
 
+inline OASelectorAuthorizationOperatorEditSelectorRulesArguments decode_oa_selector_authorization_operator_edit_selector_rules_arguments(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OASelectorAuthorizationOperatorEditSelectorRulesArguments v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "edit") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.edit = decode_selector_rules_edit(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
 inline OASelectorAuthorizationOperatorListSelectorRulesArguments decode_oa_selector_authorization_operator_list_selector_rules_arguments(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
     r.enter();
@@ -11684,6 +12070,41 @@ inline OASelectorAuthorizationCheckLegacyOperationForResult decode_oa_selector_a
     return v;
 }
 
+inline OASelectorAuthorizationOperatorEditSelectorRulesResult decode_oa_selector_authorization_operator_edit_selector_rules_result(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OASelectorAuthorizationOperatorEditSelectorRulesResult v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "value") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.value = decode_selector_rules_result(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
 inline OASelectorAuthorizationOperatorListSelectorRulesResult decode_oa_selector_authorization_operator_list_selector_rules_result(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
     r.enter();
@@ -12730,6 +13151,51 @@ template <> inline SelectorEdit from_json<SelectorEdit>(std::string_view data) {
     return v;
 }
 
+inline std::string to_json(const SelectorRuleKey& v) {
+    std::string out;
+    detail::enc_selector_rule_key(out, v, 0);
+    return out;
+}
+
+template <> inline SelectorRuleKey from_json<SelectorRuleKey>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    SelectorRuleKey v = detail::decode_selector_rule_key(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
+inline std::string to_json(const SelectorRulesEdit& v) {
+    std::string out;
+    detail::enc_selector_rules_edit(out, v, 0);
+    return out;
+}
+
+template <> inline SelectorRulesEdit from_json<SelectorRulesEdit>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    SelectorRulesEdit v = detail::decode_selector_rules_edit(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
+inline std::string to_json(const SelectorRulesResult& v) {
+    std::string out;
+    detail::enc_selector_rules_result(out, v, 0);
+    return out;
+}
+
+template <> inline SelectorRulesResult from_json<SelectorRulesResult>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    SelectorRulesResult v = detail::decode_selector_rules_result(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
 inline std::string to_json(const LegacyOperationRequest& v) {
     std::string out;
     detail::enc_legacy_operation_request(out, v, 0);
@@ -13716,6 +14182,7 @@ bool(*ready_hook_)(void*,std::string&)=nullptr;
 std::pair<std::vector<std::string>,std::map<std::string,std::string>>(*metadata_hook_)(void*)=nullptr;
 };
 struct SelectorAuthorizationOperator{virtual ~SelectorAuthorizationOperator()=default;
+virtual SelectorRulesResult edit_selector_rules(const SelectorRulesEdit& edit)=0;
 virtual SelectorRulePage list_selector_rules(const std::string& cursor,const std::int64_t& limit)=0;
 virtual SelectorRuleRead read_selector_rule(const Subject& subject,const PermissionSelection& selection)=0;
 virtual SelectorEdit set_selector_rule(const std::string& expected_revision,const SelectorRule& rule,const std::int64_t& ttl_ms,const std::string& why)=0;
@@ -13726,6 +14193,12 @@ virtual SelectorEdit apply_permission_allow(const std::string& expected_revision
 virtual SelectorEdit undo_permission_effect(const std::string& expected_revision,const std::string& question_id)=0;
 };
 template<class Transport>struct SelectorAuthorizationOperatorClient:SelectorAuthorizationOperator{Transport& transport_;explicit SelectorAuthorizationOperatorClient(Transport&t):transport_(t){}
+SelectorRulesResult edit_selector_rules(const SelectorRulesEdit& edit)override{detail::OASelectorAuthorizationOperatorEditSelectorRulesArguments args;
+args.edit=edit;
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.rights/operator@2";v.method="EditSelectorRules";detail::enc_oa_selector_authorization_operator_edit_selector_rules_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_selector_authorization_operator_edit_selector_rules_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+return result.value;
+}
 SelectorRulePage list_selector_rules(const std::string& cursor,const std::int64_t& limit)override{detail::OASelectorAuthorizationOperatorListSelectorRulesArguments args;
 args.cursor=cursor;
 args.limit=limit;
@@ -13797,9 +14270,11 @@ struct SelectorAuthorizationOperatorDispatcher:FrameWriter,FrameExchanger{Select
 template<class H,class=decltype(static_cast<SelectorAuthorizationOperator&>(*static_cast<H*>(nullptr)))>explicit SelectorAuthorizationOperatorDispatcher(H&h):handler(h),ready_self_(&h),ready_hook_(detail::ready_hook<H>(0)),metadata_hook_(detail::metadata_hook<H>(0)){}
 // This dispatcher's service as abstraction.facade/endpoint@1 Describe lists it.
 DescribedService describe_service()const{DescribedService s{"abstraction.rights/operator@2",true,std::string()};if(ready_hook_){s.ready=ready_hook_(ready_self_,s.why);if(s.ready)s.why.clear();}return s;}
-std::string describe_service_definition_hash()const{return "sha256:344e51e2af488dccd9c95c1054488c7918cf60b8cfbc77af905503fb94bfbdab";}
+std::string describe_service_definition_hash()const{return "sha256:e131e48493323681fd9949e55ed748eb17f1d313c91a48e789aed802af1bc6f7";}
 std::pair<std::vector<std::string>,std::map<std::string,std::string>> describe_service_metadata()const{if(metadata_hook_)return metadata_hook_(ready_self_);return {};}
 void write_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service!="abstraction.rights/operator@2")throw DispatchError("unknown_service");
+if(v.method=="EditSelectorRules"){
+throw DispatchError("wrong_mode");}
 if(v.method=="ListSelectorRules"){
 throw DispatchError("wrong_mode");}
 if(v.method=="ReadSelectorRule"){
@@ -13824,6 +14299,8 @@ std::string exchange_frame(std::string_view frame)override{return exchange_frame
 std::string exchange_frame(std::string_view frame,const std::atomic<bool>* closed){auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.rights/operator@2"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
 const CallContext call=detail::call_context_of(v,closed);detail::CallScope scope(&call);
 try{
+if(v.method=="EditSelectorRules"){
+detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_selector_authorization_operator_edit_selector_rules_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_edit_selector_rules(args);return detail::service_reply(v,payload);}
 if(v.method=="ListSelectorRules"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_selector_authorization_operator_list_selector_rules_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_list_selector_rules(args);return detail::service_reply(v,payload);}
 if(v.method=="ReadSelectorRule"){
@@ -13843,6 +14320,17 @@ detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_
 throw ServiceError("unknown_method","");}catch(const ServiceError&e){return detail::service_reply(v,"",&e);}catch(const Refusal&e){ServiceError error(e.word,"");return detail::service_reply(v,"",&error);}
 }
 private:
+Raw invoke_edit_selector_rules(const detail::OASelectorAuthorizationOperatorEditSelectorRulesArguments&args){
+SelectorRulesResult result{};
+try{
+result=handler.edit_selector_rules(args.edit);
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
+try{
+detail::OASelectorAuthorizationOperatorEditSelectorRulesResult value;
+value.value=result;
+Raw payload;detail::enc_oa_selector_authorization_operator_edit_selector_rules_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_selector_authorization_operator_edit_selector_rules_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
+}catch(...){throw ServiceError("invalid_result","");}
+}
 Raw invoke_list_selector_rules(const detail::OASelectorAuthorizationOperatorListSelectorRulesArguments&args){
 SelectorRulePage result{};
 try{
@@ -14272,6 +14760,27 @@ inline std::string encode_selector_edit_at(const SelectorEdit& v,int depth){deta
 }  // namespace detail
 inline std::string encode_selector_edit(const SelectorEdit& v){return detail::encode_selector_edit_at(v,0)+"\n";}
 inline SelectorEdit decode_selector_edit(std::string_view in){std::size_t n=0;auto v=detail::decode_selector_edit_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
+
+namespace detail {
+inline SelectorRuleKey decode_selector_rule_key_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_selector_rule_key(r);consumed=r.pos;return v;}
+inline std::string encode_selector_rule_key_at(const SelectorRuleKey& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_selector_rule_key(out,v,depth);std::size_t n=0;decode_selector_rule_key_at(out,depth,64,n);return out;}
+}  // namespace detail
+inline std::string encode_selector_rule_key(const SelectorRuleKey& v){return detail::encode_selector_rule_key_at(v,0)+"\n";}
+inline SelectorRuleKey decode_selector_rule_key(std::string_view in){std::size_t n=0;auto v=detail::decode_selector_rule_key_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
+
+namespace detail {
+inline SelectorRulesEdit decode_selector_rules_edit_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_selector_rules_edit(r);consumed=r.pos;return v;}
+inline std::string encode_selector_rules_edit_at(const SelectorRulesEdit& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_selector_rules_edit(out,v,depth);std::size_t n=0;decode_selector_rules_edit_at(out,depth,64,n);return out;}
+}  // namespace detail
+inline std::string encode_selector_rules_edit(const SelectorRulesEdit& v){return detail::encode_selector_rules_edit_at(v,0)+"\n";}
+inline SelectorRulesEdit decode_selector_rules_edit(std::string_view in){std::size_t n=0;auto v=detail::decode_selector_rules_edit_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
+
+namespace detail {
+inline SelectorRulesResult decode_selector_rules_result_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_selector_rules_result(r);consumed=r.pos;return v;}
+inline std::string encode_selector_rules_result_at(const SelectorRulesResult& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_selector_rules_result(out,v,depth);std::size_t n=0;decode_selector_rules_result_at(out,depth,64,n);return out;}
+}  // namespace detail
+inline std::string encode_selector_rules_result(const SelectorRulesResult& v){return detail::encode_selector_rules_result_at(v,0)+"\n";}
+inline SelectorRulesResult decode_selector_rules_result(std::string_view in){std::size_t n=0;auto v=detail::decode_selector_rules_result_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
 
 namespace detail {
 inline LegacyOperationRequest decode_legacy_operation_request_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_legacy_operation_request(r);consumed=r.pos;return v;}

@@ -53,7 +53,7 @@ func TestDecisionCacheCatalogueFreezeUsesCurrentRevisionForConditionalEdit(t *te
 func TestDecodedStateRetainsBoundedReuseWithinDefinitionDigest(t *testing.T) {
 	var cache decodedState
 	data := []byte("unchanged fixture bytes")
-	cache.put(data, decisionFile{}, "revision-before", "definitions-before")
+	cache.put(data, decisionFile{}, "revision-before", "definitions-before", true)
 	if _, revision, ok := cache.get(data, "definitions-before"); !ok || revision != "revision-before" {
 		t.Fatal("identical bytes and definitions missed bounded reuse", revision, ok)
 	}
@@ -65,5 +65,46 @@ func TestDecodedStateRetainsBoundedReuseWithinDefinitionDigest(t *testing.T) {
 	cache.mu.Unlock()
 	if _, _, ok := cache.get(data, "definitions-before"); ok {
 		t.Fatal("cache reuse exceeded the existing identity budget")
+	}
+}
+
+// TestDecisionChecksDecodeTheStateOncePerRevision runs checks through
+// DecideContext past StoredKeyReuse: unchanged bytes decode once, and an edit
+// on disk is seen by the next check.
+func TestDecisionChecksDecodeTheStateOncePerRevision(t *testing.T) {
+	p, subject := testSelectorPolicy(t)
+	if err := p.Set(subject, selectorUse, "name:alpha", true); err != nil {
+		t.Fatal(err)
+	}
+	decodes := func() int {
+		p.decoded.mu.Lock()
+		defer p.decoded.mu.Unlock()
+		return p.decoded.decodes
+	}
+	p.DecideContext(context.Background(), subject, selectorUse, "name:alpha")
+	p.decoded.mu.Lock()
+	aliased := p.decoded.aliased
+	p.decoded.read = time.Now().Add(-StoredKeyReuse)
+	p.decoded.mu.Unlock()
+	if aliased {
+		t.Skip("the test subject's path is spelled with a short alias")
+	}
+	before := decodes()
+	start := time.Now()
+	const checks = 200
+	for range checks {
+		if d := p.DecideContext(context.Background(), subject, selectorUse, "name:alpha"); d.Outcome != wire.DecisionOutcomePermitted {
+			t.Fatal(d)
+		}
+	}
+	t.Logf("one check: %v", time.Since(start)/checks)
+	if n := decodes() - before; n != 0 {
+		t.Fatalf("%d checks of unchanged state decoded it %d times", checks, n)
+	}
+	if err := p.Set(subject, selectorUse, "name:alpha", false); err != nil {
+		t.Fatal(err)
+	}
+	if d := p.DecideContext(context.Background(), subject, selectorUse, "name:alpha"); d.Outcome != wire.DecisionOutcomeDenied {
+		t.Fatal("the next check missed the edit", d)
 	}
 }

@@ -15,21 +15,18 @@ import (
 // A meta-rule is a rule over other rules (research/rights-model/PROPOSAL.md
 // §6): a permit for a meta-permission on a class scope. This file owns the
 // one the 0.4.0 slice defines, answering every app's routine questions
-// (RIGHTS-R16, asks ASK-R5), and renewal of permits that shared its expiry.
+// (RIGHTS-R16, asks ASK-R5). It persists until the person changes it.
 const (
 	// MetaAnswerAction is asks' answer permission (asks ASK-R1, ASK-R5).
 	MetaAnswerAction = "abstraction.asks/question.answer"
 	// MetaScopeApps is the class scope "every app, including later ones".
 	MetaScopeApps = "apps"
-	// MetaRuleLapse is how long a class-scoped meta-rule lasts without use.
-	// Each use moves its expiry to this long after the use (RIGHTS-R16).
-	MetaRuleLapse = 30 * 24 * time.Hour
 )
 
 var (
-	// ErrMetaRuleExpiry refuses a class-scoped meta permit with no expiry or
-	// one beyond MetaRuleLapse.
-	ErrMetaRuleExpiry = errors.New("rights: a class-scoped meta-rule permit expires within its lapse")
+	// ErrMetaRuleWrittenOnce refuses a class-scoped meta permit among rules
+	// written once (EnsureRules); only the person's edit gives it.
+	ErrMetaRuleWrittenOnce = errors.New("rights: a class-scoped meta-rule permit is the person's edit")
 	// ErrNoMetaRule refuses a holder's write when its meta-rule is absent,
 	// expired or a deny at the moment of the edit.
 	ErrNoMetaRule = errors.New("rights: the holder holds no current meta-rule")
@@ -218,44 +215,14 @@ func liveMeta(rules []decisionRule, holder wire.Subject, now time.Time, key prog
 	return r, true
 }
 
-// cascadeMeta carries grants with a renewed enrollment expiry. Withdrawing
-// enrollment leaves existing grants at their stamped expiry; StopAnswerer
-// performs optional cleanup explicitly in the same policy edit.
-func cascadeMeta(f *decisionFile, old decisionRule, next *decisionRule, key programKeys) {
-	holder := old.Subject
-	if next == nil || !next.Permit {
-		return
-	}
-	if next.Expires == old.Expires || old.Expires == "" {
-		return
-	}
-	for i := range f.Rules {
-		r := &f.Rules[i]
-		if r.Permit && r.Expires == old.Expires && !IsMetaRule(r.Action, r.Resource) && setByHolder(*r, holder, key) {
-			r.Expires = next.Expires
-		}
-	}
-}
-
-// validMetaEdit refuses a class-scoped meta permit with no expiry or one
-// beyond MetaRuleLapse.
-func validMetaEdit(action, resource string, permit *bool, ttl time.Duration) error {
-	if permit != nil && *permit && IsMetaRule(action, resource) && (ttl <= 0 || ttl > MetaRuleLapse) {
-		return ErrMetaRuleExpiry
-	}
-	return nil
-}
-
 // ChangeRuleUnder is one write a meta-rule's holder makes for the person
 // (RIGHTS-R16). In one atomic edit it reads the holder's meta-rule, refusing
-// with ErrNoMetaRule unless it is an unexpired permit; renews it to
-// MetaRuleLapse after the edit time, taking along the permits that expired
-// with it; and, when permit is set, writes the exact permit on target, set
-// by holder and expiring with the meta-rule. A nil permit renews only.
+// with ErrNoMetaRule unless it is an unexpired permit, and, when permit is
+// set, writes the exact permit on target, set by holder with no expiry.
 //
 // A holder never writes a meta-permission or a rule about itself
 // (ErrMetaTarget). A target rule in force that someone else set stays: a
-// deny conflicts, and a permit makes the write a no-op that still renews.
+// deny conflicts, and a permit makes the write a no-op.
 // authorize runs inside the edit, after lock waiting, before anything is
 // read.
 func (p *DecisionPolicy) ChangeRuleUnder(holder, target wire.Subject, action, resource string, permit bool, why string, authorize func() error) (wire.PolicyEdit, error) {
@@ -273,7 +240,7 @@ func (p *DecisionPolicy) ChangeRuleUnderAnswer(holder, target wire.Subject, acti
 
 // ChangeRulesUnderAnswer writes a first-use answer's one or two related
 // permits in one policy edit. A conflict on either target writes neither.
-// An empty actions list only renews the enrollment for a refusal.
+// An empty actions list only checks the enrollment for a refusal.
 func (p *DecisionPolicy) ChangeRulesUnderAnswer(holder, target wire.Subject, actions []string, resource, why, questionID string, authorize func() error) (wire.PolicyEdit, error) {
 	return p.ChangeRulesUnderAnswerContext(context.Background(), holder, target, actions, resource, why, questionID, authorize)
 }
@@ -371,8 +338,7 @@ func (p *DecisionPolicy) changeRulesUnderAnswer(ctx context.Context, work *decis
 		}
 		now := p.now()
 		key := keyOnce()
-		meta, live := liveMeta(f.Rules, holder, now, key)
-		if !live {
+		if _, live := liveMeta(f.Rules, holder, now, key); !live {
 			result.Outcome = wire.PolicyEditOutcomeForbidden
 			return nil, ErrNoMetaRule
 		}
@@ -393,14 +359,6 @@ func (p *DecisionPolicy) changeRulesUnderAnswer(ctx context.Context, work *decis
 		if err != nil {
 			return nil, err
 		}
-		renewed := meta
-		renewed.Expires = stamp(now.Add(MetaRuleLapse))
-		for i := range f.Rules {
-			if sameTarget(f.Rules[i], holder, MetaAnswerAction, MetaScopeApps, key) && f.Rules[i].Permit && !expired(f.Rules[i], now) {
-				f.Rules[i].Expires = renewed.Expires
-			}
-		}
-		cascadeMeta(&f, meta, &renewed, key)
 		for i, action := range actions {
 			// A person's own live permit stands. A bound permit for a
 			// previous registration is inert and no longer reserves it.
@@ -409,7 +367,7 @@ func (p *DecisionPolicy) changeRulesUnderAnswer(ctx context.Context, work *decis
 				continue
 			}
 			permit := true
-			if _, err := applyDecisionRule(&f, target, action, resource, ruleChange{permit: &permit, by: holder, at: now, ttl: MetaRuleLapse, why: why, exact: true, questionID: questionID, hostBinding: binding}); err != nil {
+			if _, err := applyDecisionRule(&f, target, action, resource, ruleChange{permit: &permit, by: holder, at: now, why: why, exact: true, questionID: questionID, hostBinding: binding}); err != nil {
 				return nil, err
 			}
 		}
@@ -435,4 +393,39 @@ func (p *DecisionPolicy) changeRulesUnderAnswer(ctx context.Context, work *decis
 		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeUnavailable}, err
 	}
 	return result, nil
+}
+
+// PersistAnsweringRights repairs enrollments written under the former
+// 30-day lapse: each current answering permit, and the permits its holder
+// set that share its expiry, lose that expiry in one audited edit. An
+// expired enrollment stays expired. A start calls it once; a file with no
+// expiring enrollment is left unchanged.
+func (p *DecisionPolicy) PersistAnsweringRights(ctx context.Context) error {
+	work, err := p.beginDecisionEdit(ctx)
+	if err != nil {
+		return err
+	}
+	defer work.finish()
+	return work.save(ctx, func(data []byte) ([]byte, error) {
+		f, err := p.decodeDecision(data)
+		if err != nil || data == nil {
+			return data, err
+		}
+		now, key, changed := p.now(), keyOnce(), false
+		for _, meta := range slices.Clone(f.Rules) {
+			if !IsMetaRule(meta.Action, meta.Resource) || !meta.Permit || meta.Expires == "" || expired(meta, now) {
+				continue
+			}
+			for i := range f.Rules {
+				r := &f.Rules[i]
+				if r.Permit && r.Expires == meta.Expires && (ruleKey(*r) == ruleKey(meta) || !IsMetaRule(r.Action, r.Resource) && setByHolder(*r, meta.Subject, key)) {
+					r.Expires, changed = "", true
+				}
+			}
+		}
+		if !changed {
+			return data, nil
+		}
+		return json.Marshal(f)
+	})
 }

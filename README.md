@@ -192,7 +192,7 @@ on the target, and each is one switch:
 | `announce` | `abstraction.facade/application.announce` | every `app:<name>` | on |
 | `notify` | `abstraction.asks/notification.post` | `account` | on |
 | `download` | `abstraction.job/acceptance.submit` | `job:download` | on |
-| `agent-messages` | `abstraction.facade/application.message` between the person's kept agents | `app:<name>` | off |
+| `agent-messages` | `abstraction.facade/application.message` between the person's connected agents | `app:<name>` | off |
 | `elevated-callers` | every registered action, for a process the person runs as administrator on their own account (RIGHTS-R27) | any | on |
 
 The runtime reads elevation from the caller's token at the named pipe

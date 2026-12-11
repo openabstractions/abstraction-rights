@@ -161,3 +161,59 @@ func TestSelectorNativeDiscoveryEditsAndGuardedBatch(t *testing.T) {
 		t.Fatal(stale, err)
 	}
 }
+
+func TestSelectorBatchEditKeepsLaterRules(t *testing.T) {
+	_, _, operator, subject := selectorNativeFixture(t)
+	ctx := t.Context()
+	page, err := operator.ListSelectorRulesContext(ctx, "", 64)
+	if err != nil || page.Outcome != wire.PolicyPageOutcomePage {
+		t.Fatal(page, err)
+	}
+	second := subject
+	second.Program = filepath.Join(t.TempDir(), "other.exe")
+	alpha := nativeSelection(wire.ResourceSelectorKindOne, "alpha")
+	beta := nativeSelection(wire.ResourceSelectorKindOne, "beta")
+	set := wire.SelectorRulesEdit{ExpectedRevision: page.Revision, Why: "batch test", Set: []wire.SelectorRule{
+		{Subject: subject, Selection: alpha, Permit: true},
+		{Subject: second, Selection: beta, Permit: true},
+	}}
+	saved, err := operator.EditSelectorRulesContext(ctx, set)
+	if err != nil || saved.Outcome != wire.PolicyEditOutcomeApplied || saved.Set != 2 || saved.Origin == "" {
+		t.Fatal(saved, err)
+	}
+	// The person's later edit disowns the old batch even when its values
+	// are identical.
+	later, err := operator.SetSelectorRuleContext(ctx, saved.Revision, set.Set[0], 0, set.Why)
+	if err != nil || later.Outcome != wire.PolicyEditOutcomeApplied || later.Revision == saved.Revision {
+		t.Fatal(later, err)
+	}
+	page, err = operator.ListSelectorRulesContext(ctx, "", 64)
+	if err != nil || len(page.Records) != 2 {
+		t.Fatal(page, err)
+	}
+	undo := wire.SelectorRulesEdit{ExpectedRevision: saved.Revision}
+	for _, row := range page.Records {
+		undo.Remove = append(undo.Remove, wire.SelectorRuleKey{Subject: row.Rule.Subject, Selection: row.Rule.Selection, Origin: saved.Origin})
+	}
+	stale, err := operator.EditSelectorRulesContext(ctx, undo)
+	if err != nil || stale.Outcome != wire.PolicyEditOutcomeConflict || stale.Revision != later.Revision || stale.Removed != 0 {
+		t.Fatal(stale, err)
+	}
+	undo.ExpectedRevision = stale.Revision
+	foreign := undo.Remove[0]
+	foreign.Subject.Account = "foreign-account"
+	withForeign := undo
+	withForeign.Remove = append(withForeign.Remove, foreign)
+	forbidden, err := operator.EditSelectorRulesContext(ctx, withForeign)
+	if err != nil || forbidden.Outcome != wire.PolicyEditOutcomeForbidden || forbidden.Removed != 0 {
+		t.Fatal(forbidden, err)
+	}
+	result, err := operator.EditSelectorRulesContext(ctx, undo)
+	if err != nil || result.Outcome != wire.PolicyEditOutcomeApplied || result.Removed != 1 || result.Kept != 1 {
+		t.Fatal(result, err)
+	}
+	page, err = operator.ListSelectorRulesContext(ctx, "", 64)
+	if err != nil || len(page.Records) != 1 || page.Records[0].Rule.Subject != subject || !page.Records[0].Rule.Permit {
+		t.Fatal(page, err)
+	}
+}

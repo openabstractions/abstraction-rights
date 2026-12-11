@@ -2,6 +2,7 @@ package rights
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -105,6 +106,11 @@ func TestDecisionPolicyPersistenceRevocationAndNoop(t *testing.T) {
 		t.Fatal("restart lost revision")
 	}
 	if e = p.Revoke(s, decisionAction, "content"); e != nil {
+		t.Fatal(e)
+	}
+	// Another policy on the file sees the revoke when its folder notice is
+	// read; CheckState is the caller's step that reads the file now.
+	if e = reopened.CheckState(context.Background()); e != nil {
 		t.Fatal(e)
 	}
 	if got := reopened.Decide(s, decisionAction, "content"); got.Outcome != wire.DecisionOutcomeNotGranted || got.PolicyRevision == permit.PolicyRevision {

@@ -158,7 +158,7 @@ func (p *DecisionPolicy) ApplyLegacyPermissionEffect(ctx context.Context, expect
 	return legacyEffectEdit(result, err, current)
 }
 
-// ChangeLegacyPermissionEffectUnderAnswer atomically checks/renews the live
+// ChangeLegacyPermissionEffectUnderAnswer atomically checks the live
 // enrollment and writes every member with its stamped expiry and answerer.
 func (p *DecisionPolicy) ChangeLegacyPermissionEffectUnderAnswer(ctx context.Context, holder wire.Subject, effect wire.PermissionEffect, why, id string, allow bool, authorize func() error) (wire.SelectorEdit, error) {
 	work, admissionErr := p.beginDecisionEdit(ctx)
@@ -282,7 +282,7 @@ func (p *DecisionPolicy) RemoveBundleContext(ctx context.Context, expected strin
 	}
 	defer work.finish()
 	s, e := writableSubject(subject)
-	if e != nil || !boundedDecisionString(id, 128) {
+	if e != nil || !boundedDecisionString(id, 128) || validSelectorEditOrigin(id) {
 		return wire.SelectorEdit{Outcome: wire.PolicyEditOutcomeInvalid, Current: []wire.SelectorRuleRecord{}}, e
 	}
 	return p.changeSelectors(ctx, work, expected, selectorChange{subject: s, edit: edit, removeOrigin: id}, authorize)

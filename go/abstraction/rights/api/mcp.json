@@ -204,6 +204,13 @@
       "trait": "readonly"
     },
     {
+      "class": "effect",
+      "contract": "abstraction.rights/operator@2",
+      "idempotency_key": "",
+      "method": "EditSelectorRules",
+      "trait": "idempotent"
+    },
+    {
       "class": "read",
       "contract": "abstraction.rights/operator@2",
       "idempotency_key": "",

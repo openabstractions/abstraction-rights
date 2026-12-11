@@ -44,6 +44,9 @@ type SelectorRuleRecord = wire.SelectorRuleRecord
 type SelectorRulePage = wire.SelectorRulePage
 type SelectorRuleRead = wire.SelectorRuleRead
 type SelectorEdit = wire.SelectorEdit
+type SelectorRuleKey = wire.SelectorRuleKey
+type SelectorRulesEdit = wire.SelectorRulesEdit
+type SelectorRulesResult = wire.SelectorRulesResult
 type ResourceSelectorKind = wire.ResourceSelectorKind
 
 const (
@@ -137,6 +140,12 @@ func (c *SelectorOperator) ReadSelectorRuleContext(ctx context.Context, subject 
 }
 func validSelectorDuration(ttl time.Duration) bool {
 	return ttl >= 0 && ttl <= 365*24*time.Hour && ttl%time.Millisecond == 0
+}
+func (c *SelectorOperator) EditSelectorRulesContext(ctx context.Context, edit SelectorRulesEdit) (SelectorRulesResult, error) {
+	if err := ctx.Err(); err != nil {
+		return SelectorRulesResult{}, err
+	}
+	return wire.NewSelectorAuthorizationOperatorClient(c.transport.WithContext(ctx)).EditSelectorRules(edit)
 }
 func (c *SelectorOperator) SetSelectorRuleContext(ctx context.Context, expected string, rule SelectorRule, ttl time.Duration, why string) (SelectorEdit, error) {
 	if e := ctx.Err(); e != nil {

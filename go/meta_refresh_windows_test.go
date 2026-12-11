@@ -10,7 +10,7 @@ import (
 
 func TestMetaRefreshKeepsActualPolicyReadBounded(t *testing.T) {
 	f := newMetaFixture(t)
-	f.enroll(t, MetaRuleLapse)
+	f.enroll(t, 0)
 	path, err := syscall.UTF16PtrFromString(f.p.path)
 	if err != nil {
 		t.Fatal(err)

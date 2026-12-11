@@ -84,7 +84,7 @@ func TestOperatorQuietMetaHolderRefusalAndAuthority(t *testing.T) {
 				t.Fatal(err)
 			}
 			permit := true
-			got, err := p.ChangeRule(snapshot.Revision, target, rights.MetaAnswerAction, rights.MetaScopeApps, rights.RuleEdit{Permit: &permit, By: nativeSubject(t), TTL: rights.MetaRuleLapse}, func() error { return nil })
+			got, err := p.ChangeRule(snapshot.Revision, target, rights.MetaAnswerAction, rights.MetaScopeApps, rights.RuleEdit{Permit: &permit, By: nativeSubject(t), TTL: 0}, func() error { return nil })
 			if err != nil || got.Outcome != wire.PolicyEditOutcomeApplied {
 				t.Fatal(got, err)
 			}

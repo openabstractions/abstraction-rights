@@ -1,6 +1,8 @@
 package rights
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -95,27 +97,6 @@ func (f *metaFixture) decide(s wire.Subject) wire.DecisionOutcome {
 	return f.p.Decide(s, decisionAction, "output:image").Outcome
 }
 
-// RIGHTS-R16: a class-scoped meta permit carries an expiry within its lapse.
-func TestAMetaRulePermitMustLapse(t *testing.T) {
-	f := newMetaFixture(t)
-	for _, ttl := range []time.Duration{0, MetaRuleLapse + time.Millisecond} {
-		if edit := f.enroll(t, ttl); edit.Outcome != wire.PolicyEditOutcomeInvalid {
-			t.Fatalf("a meta permit with ttl %v: %v", ttl, edit.Outcome)
-		}
-	}
-	if err := f.p.Set(f.holder, MetaAnswerAction, MetaScopeApps, true); !errors.Is(err, ErrMetaRuleExpiry) {
-		t.Fatalf("a native meta permit without expiry: %v", err)
-	}
-	if edit := f.enroll(t, MetaRuleLapse); edit.Outcome != wire.PolicyEditOutcomeApplied {
-		t.Fatalf("a meta permit within its lapse: %v", edit.Outcome)
-	}
-	// A block on answering is no meta-rule in force and needs no expiry.
-	deny := false
-	if edit, err := f.p.ChangeRule(f.revision(t), f.holder, MetaAnswerAction, MetaScopeApps, RuleEdit{Permit: &deny, By: f.panel}, func() error { return nil }); err != nil || edit.Outcome != wire.PolicyEditOutcomeApplied {
-		t.Fatalf("a meta deny: %+v %v", edit, err)
-	}
-}
-
 // RIGHTS-R16: the service's own program, and a program the host's
 // MetaHolder refuses, never hold a meta-rule: Stop would take the person's
 // own rules they set.
@@ -130,12 +111,12 @@ func TestAnOperatorCannotHoldAMetaRule(t *testing.T) {
 	permit := true
 	for _, holder := range []wire.Subject{f.panel, f.p.native} {
 		edit, err := f.p.ChangeRule(f.revision(t), holder, MetaAnswerAction, MetaScopeApps,
-			RuleEdit{Permit: &permit, By: f.panel, TTL: MetaRuleLapse}, func() error { return nil })
+			RuleEdit{Permit: &permit, By: f.panel, TTL: 0}, func() error { return nil })
 		if err != nil || edit.Outcome != wire.PolicyEditOutcomeInvalid {
 			t.Fatalf("enrolling %s: %+v %v", holder.Program, edit, err)
 		}
 	}
-	if edit := f.enroll(t, MetaRuleLapse); edit.Outcome != wire.PolicyEditOutcomeApplied {
+	if edit := f.enroll(t, 0); edit.Outcome != wire.PolicyEditOutcomeApplied {
 		t.Fatalf("enrolling an app: %v", edit.Outcome)
 	}
 }
@@ -147,7 +128,7 @@ func TestAHolderWritesOnlyUnderALiveMetaRule(t *testing.T) {
 	if edit, err := f.answer(f.appA); !errors.Is(err, ErrNoMetaRule) || edit.Outcome != wire.PolicyEditOutcomeForbidden {
 		t.Fatalf("no meta-rule: %+v %v", edit, err)
 	}
-	f.enroll(t, MetaRuleLapse)
+	f.enroll(t, 0)
 	if edit, err := f.p.ChangeRuleUnder(f.holder, f.holder, decisionAction, "output:image", true, "", func() error { return nil }); !errors.Is(err, ErrMetaTarget) || edit.Outcome != wire.PolicyEditOutcomeForbidden {
 		t.Fatalf("a rule about itself: %+v %v", edit, err)
 	}
@@ -164,42 +145,92 @@ func TestAHolderWritesOnlyUnderALiveMetaRule(t *testing.T) {
 	if read.Record == nil || read.Record.SetBy != normalizedFixtureSubject(t, f.holder) {
 		t.Fatalf("the permit's provenance %+v", read.Record)
 	}
-	f.advance(MetaRuleLapse)
-	if edit, err := f.answer(f.appB); !errors.Is(err, ErrNoMetaRule) || edit.Outcome != wire.PolicyEditOutcomeForbidden {
-		t.Fatalf("a lapsed meta-rule: %+v %v", edit, err)
-	}
 }
 
-// RIGHTS-R16: each answer renews the meta-rule, and the permits the holder
-// gave move with it, so every one lasts until the meta-rule ends; the
-// meta-rule lapses after MetaRuleLapse without an answer and takes them all.
-func TestPermitsAHolderGaveLastUntilItsMetaRuleLapses(t *testing.T) {
+// The answering right persists. 31 days
+// after enrollment the holder answers, its permits carry no expiry, and Stop
+// with cleanup removes them.
+func TestAnsweringRightPersists(t *testing.T) {
 	f := newMetaFixture(t)
-	f.enroll(t, MetaRuleLapse)
+	f.enroll(t, 0)
 	if _, err := f.answer(f.appA); err != nil {
 		t.Fatal(err)
 	}
-	f.advance(10 * 24 * time.Hour)
-	if _, err := f.answer(f.appB); err != nil {
+	f.advance(31 * 24 * time.Hour)
+	if edit, err := f.answer(f.appB); err != nil || edit.Outcome != wire.PolicyEditOutcomeApplied {
+		t.Fatalf("an answer after 31 days: %+v %v", edit, err)
+	}
+	for _, s := range []wire.Subject{f.appA, f.appB} {
+		if read := f.p.ReadRule(s, decisionAction, "output:image"); read.Record == nil || read.Record.Expires != "" || f.decide(s) != wire.DecisionOutcomePermitted {
+			t.Fatalf("the permit for %s: %+v", s.Program, read.Record)
+		}
+	}
+	f.stop(t)
+	if f.decide(f.appA) != wire.DecisionOutcomeNotGranted || f.decide(f.appB) != wire.DecisionOutcomeNotGranted {
+		t.Fatal("Stop with cleanup left a permit")
+	}
+}
+
+// The repair: a current enrollment written with the old 30-day lapse
+// and the permits sharing its expiry lose it in one audited edit; an expired
+// enrollment stays expired and the person's own expiring permit keeps its.
+func TestPersistAnsweringRightsRepairsLapsingEnrollments(t *testing.T) {
+	f := newMetaFixture(t)
+	lapse := 30 * 24 * time.Hour
+	f.enroll(t, lapse)
+	if _, err := f.answer(f.appA); err != nil {
 		t.Fatal(err)
 	}
-	meta := f.p.ReadRule(f.holder, MetaAnswerAction, MetaScopeApps)
-	a := f.p.ReadRule(f.appA, decisionAction, "output:image")
-	b := f.p.ReadRule(f.appB, decisionAction, "output:image")
-	if meta.Record == nil || a.Record == nil || b.Record == nil || a.Record.Expires != meta.Record.Expires || b.Record.Expires != meta.Record.Expires {
-		t.Fatalf("expiries meta %+v a %+v b %+v", meta.Record, a.Record, b.Record)
+	// Stamp the answer's permit as the old renewal did.
+	meta := f.p.ReadRule(f.holder, MetaAnswerAction, MetaScopeApps).Record
+	data, err := os.ReadFile(f.p.path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if meta.Record.Expires != stamp(f.now.Add(MetaRuleLapse)) {
-		t.Fatalf("the renewed expiry %s", meta.Record.Expires)
+	var file decisionFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatal(err)
 	}
-	f.advance(MetaRuleLapse - time.Millisecond)
-	if f.decide(f.appA) != wire.DecisionOutcomePermitted || f.decide(f.appB) != wire.DecisionOutcomePermitted {
-		t.Fatal("a permit ended before its meta-rule")
+	for i := range file.Rules {
+		if file.Rules[i].Action == decisionAction {
+			file.Rules[i].Expires = meta.Expires
+		}
 	}
-	f.advance(time.Millisecond)
-	if f.decide(f.appA) != wire.DecisionOutcomeNotGranted || f.decide(f.appB) != wire.DecisionOutcomeNotGranted ||
-		f.p.Decide(f.holder, MetaAnswerAction, MetaScopeApps).Outcome != wire.DecisionOutcomeNotGranted {
-		t.Fatal("the lapse left a permit or the meta-rule in force")
+	if data, err = json.Marshal(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.p.change(func([]byte) ([]byte, error) { return data, nil }); err != nil {
+		t.Fatal(err)
+	}
+	permit := true
+	if _, err := f.p.ChangeRule(f.revision(t), f.appB, decisionAction, "output:image", RuleEdit{Permit: &permit, By: f.panel, TTL: lapse}, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.p.PersistAnsweringRights(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.p.ReadRule(f.holder, MetaAnswerAction, MetaScopeApps).Record; r == nil || r.Expires != "" {
+		t.Fatalf("the enrollment %+v", r)
+	}
+	if r := f.p.ReadRule(f.appA, decisionAction, "output:image").Record; r == nil || r.Expires != "" {
+		t.Fatalf("the holder's permit %+v", r)
+	}
+	if r := f.p.ReadRule(f.appB, decisionAction, "output:image").Record; r == nil || r.Expires == "" {
+		t.Fatalf("the person's expiring permit %+v", r)
+	}
+	revision := f.revision(t)
+	if err := f.p.PersistAnsweringRights(context.Background()); err != nil || f.revision(t) != revision {
+		t.Fatalf("a second repair changed the file: %v", err)
+	}
+
+	g := newMetaFixture(t)
+	g.enroll(t, lapse)
+	g.advance(lapse)
+	if err := g.p.PersistAnsweringRights(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if edit, err := g.answer(g.appA); !errors.Is(err, ErrNoMetaRule) || edit.Outcome != wire.PolicyEditOutcomeForbidden {
+		t.Fatalf("an expired enrollment answered: %+v %v", edit, err)
 	}
 }
 
@@ -207,7 +238,7 @@ func TestPermitsAHolderGaveLastUntilItsMetaRuleLapses(t *testing.T) {
 // and keeps the person's own rules and every deny.
 func TestStopRemovesEveryPermitTheHolderSet(t *testing.T) {
 	f := newMetaFixture(t)
-	f.enroll(t, MetaRuleLapse)
+	f.enroll(t, 0)
 	for _, app := range []wire.Subject{f.appA, f.appB} {
 		if edit, err := f.answer(app); err != nil || edit.Outcome != wire.PolicyEditOutcomeApplied {
 			t.Fatalf("answer for %s: %+v %v", app.Program, edit, err)
@@ -242,7 +273,7 @@ func TestStopRemovesEveryPermitTheHolderSet(t *testing.T) {
 // permit is not replaced by the holder's, which only renews.
 func TestTheHolderNeverReplacesThePersonsRule(t *testing.T) {
 	f := newMetaFixture(t)
-	f.enroll(t, MetaRuleLapse)
+	f.enroll(t, 0)
 	deny, permit := false, true
 	if _, err := f.p.ChangeRule(f.revision(t), f.appA, decisionAction, "output:image", RuleEdit{Permit: &deny, By: f.panel}, func() error { return nil }); err != nil {
 		t.Fatal(err)
@@ -268,29 +299,12 @@ func TestTheHolderNeverReplacesThePersonsRule(t *testing.T) {
 	}
 }
 
-// RIGHTS-R16: the person enrolling again moves the permits the holder gave
-// to the new expiry.
-func TestEnrollingAgainMovesTheHoldersPermits(t *testing.T) {
-	f := newMetaFixture(t)
-	f.enroll(t, 24*time.Hour)
-	if _, err := f.answer(f.appA); err != nil {
-		t.Fatal(err)
-	}
-	f.advance(time.Hour)
-	f.enroll(t, MetaRuleLapse)
-	meta := f.p.ReadRule(f.holder, MetaAnswerAction, MetaScopeApps)
-	a := f.p.ReadRule(f.appA, decisionAction, "output:image")
-	if meta.Record == nil || a.Record == nil || a.Record.Expires != meta.Record.Expires {
-		t.Fatalf("meta %+v permit %+v", meta.Record, a.Record)
-	}
-}
-
 // RIGHTS-R16 meeting point: Stop arriving while the holder answers. Every
 // interleaving ends with no permit the holder set and no meta-rule.
 func TestStopDuringAnAnswerLeavesNoPermit(t *testing.T) {
 	for round := 0; round < 20; round++ {
 		f := newMetaFixture(t)
-		f.enroll(t, MetaRuleLapse)
+		f.enroll(t, 0)
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() { defer wg.Done(); f.answer(f.appA) }()
@@ -318,7 +332,7 @@ func TestStopDuringAnAnswerLeavesNoPermit(t *testing.T) {
 // expire with the meta-rule.
 func TestTwoAnswersRaceAndBothFollowTheMetaRule(t *testing.T) {
 	f := newMetaFixture(t)
-	f.enroll(t, MetaRuleLapse)
+	f.enroll(t, 0)
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
 	for i, app := range []wire.Subject{f.appA, f.appB} {

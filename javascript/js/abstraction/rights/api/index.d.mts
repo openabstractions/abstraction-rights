@@ -31,10 +31,10 @@ export interface AccountDefault {
   setAt: string;
 }
 
-// Operator-declared description of a stable app feature. feature_app names the
-// described app, never the grant/decision subject. app_label and description
-// are trimmed control-free UTF-8 text of 1..128 and 1..512 bytes. declared_risk
-// is trimmed 1..32 bytes of display metadata: routine, sensitive,
+// An operator's description of a stable application feature. feature_app names
+// the described app, never the grant/decision subject. app_label and
+// description are trimmed control-free UTF-8 text of 1..128 and 1..512 bytes.
+// declared_risk is trimmed 1..32 bytes of display metadata: routine, sensitive,
 // administrative and unknown align existing words; unfamiliar words have
 // unknown interpretation. Risk text changes no authorization, question tier or
 // answerer authority. Metadata establishes no code behavior or vendor trust.
@@ -72,7 +72,7 @@ export interface AppMetadata {
   registered: string;
 }
 
-/** General exact-rule authorization decision point with a bounded, registrable catalogue and persistence. Unknown, absent, unspecified, expired, failed and refused decisions never permit. Explicitly authorized operator configuration registers actions and grants/revokes exact rules; no serialized awake lease is introduced. */
+/** General exact-rule authorization decision point with a bounded, registrable catalogue and persistence. Unknown, absent, unspecified, expired, failed and refused decisions never permit. Explicitly authorized operator configuration registers actions and grants/revokes exact rules; no serialized wake lease is introduced. */
 export declare class AuthorizationClient {
   constructor(transport: FrameTransport);
   /** Evaluate through the existing explicitly admitted enforcer boundary. Empty minimum requests an observation. A nonempty minimum is mandatory: an older or incomparable state refuses unavailable. Unknown method never permits fallback dropping the minimum. Both observations and minima are bounded opaque values, not permission leases. */
@@ -85,7 +85,7 @@ export declare class AuthorizationClient {
   decideFor(subject: Subject, action: string, resource: string): Promise<Decision>;
 }
 
-/** Explicitly authorized administration of the configured decision policy: catalogue registration and retirement, exact rules with expiry and provenance. Receiving same-account Program proof plus a trusted typed-peer operator callback is required; nil refuses. Policy denial is forbidden; callback/storage failure is unavailable. No caller credential, verified flag or provider path is accepted. Resource services remain the receiving enforcement points. Legacy bearer and awake lease behavior is separate. */
+/** Explicitly authorized administration of the configured decision policy: catalogue registration and retirement, exact rules with expiry and provenance. Receiving same-account Program proof plus a trusted typed-peer operator callback is required; nil refuses. Policy denial is forbidden; callback/storage failure is unavailable. No caller credential, verified flag or provider path is accepted. Resource services remain the receiving enforcement points. Deprecated bearer and wake lease behavior is separate. */
 export declare class AuthorizationOperatorClient {
   constructor(transport: FrameTransport);
   /** Under existing operator authority, wait 0..30000ms for policy invalidation through watch.Gate (RIGHTS-O16). Every read, wake and response rechecks receiving Program proof and explicit operator authority. The configured policy owner's OnChange callbacks and service expiry deadlines provide native invalidation. Invalid bounds are refused before data; stale/foreign epoch or receiving scope is gap. Cancellation ends only this read. A prior operator@1 service returns unknown_method; no listing-cursor or polling fallback. */
@@ -99,7 +99,7 @@ export declare class AuthorizationOperatorClient {
   listPolicy(cursor: string, limit: bigint): Promise<PolicyPage>;
   /** Atomically compare the expected durable revision and set one exact permit/deny rule with no expiry and an empty reason. Revision is bounded to 128 UTF-8 bytes. Operator context and authority are checked again inside the atomic edit after lock waiting. The rule records the operator's established subject and the edit time. An unexpired rule with the same permit is a no-op that keeps its record. Uncatalogued actions and malformed targets are invalid; no resource permission is inferred from the operator request itself. */
   setRule(expectedRevision: string, rule: PolicyRule): Promise<PolicyEdit>;
-  /** Atomically remove one exact rule if the revision matches. The next fresh decision observes successful revocation. A failed/uncertain reply claims no successful revocation; inspect current state before another intent. It does not cancel an existing connection-owned awake lease. */
+  /** Atomically remove one exact rule if the revision matches. The next fresh decision observes successful revocation. A failed/uncertain reply claims no successful revocation; inspect current state before another intent. It does not cancel an existing connection-owned wake lease. */
   revokeRule(expectedRevision: string, subject: Subject, action: string, resource: string): Promise<PolicyEdit>;
   /** Atomically remove an answerer's question.answer/apps enrollment if the revision matches. When also_revoke_grants is true, remove current permits set by that answerer in the same edit; denies and rules set by another program stay. With false, prior permits retain their stored expiry. Stop ends future answers and never exits the answerer's process. Authorization and revision are rechecked after lock waiting. */
   stopAnswerer(expectedRevision: string, answerer: Subject, alsoRevokeGrants: boolean): Promise<PolicyEdit>;
@@ -240,7 +240,7 @@ export interface ConcreteResource {
 
 // A point-in-time policy decision. Only permitted allows an enforcement point
 // to proceed. denied is an explicit exact deny; not_granted has no unexpired
-// exact rule; unknown_action is outside the current catalogue. Evaluated
+// exact rule; unknown_action is outside the registered actions. Evaluated
 // permitted/denied/not_granted/unknown_action decisions carry an opaque
 // revision observed with that decision. Errors carry none. No lease, token,
 // cached permission lifetime or human consent is conveyed.
@@ -398,6 +398,9 @@ export interface JsonRecords {
   SelectorRulePage: SelectorRulePage;
   SelectorRuleRead: SelectorRuleRead;
   SelectorEdit: SelectorEdit;
+  SelectorRuleKey: SelectorRuleKey;
+  SelectorRulesEdit: SelectorRulesEdit;
+  SelectorRulesResult: SelectorRulesResult;
   LegacyOperationRequest: LegacyOperationRequest;
 }
 
@@ -586,10 +589,10 @@ export interface PolicyPage {
 export type PolicyPageOutcome = (typeof PolicyPageOutcome)[keyof typeof PolicyPageOutcome];
 export declare const PolicyPageOutcome: Readonly<{ Page: "page"; Gap: "gap"; Invalid: "invalid"; Forbidden: "forbidden"; Unavailable: "unavailable" }>;
 
-// One exact policy rule. Subject is the administrative target, never caller
-// proof. Account is 1..128 UTF-8 bytes; program is a normalized absolute path
-// up to 4096 bytes; action is 1..128 bytes and belongs to the current
-// catalogue; resource is 1..1024 bytes. All strings exclude control characters.
+// One exact rule. Subject is the administrative target, never caller proof.
+// Account is 1..128 UTF-8 bytes; program is a normalized absolute path up to
+// 4096 bytes; action is 1..128 bytes and belongs to the current catalogue;
+// resource is 1..1024 bytes. All strings exclude control characters.
 // permit=false is an explicit deny; revocation removes the exact rule and
 // restores not_granted.
 export interface PolicyRule {
@@ -620,9 +623,10 @@ export declare const RefusalDecision: Readonly<{ Denied: "denied"; NotGranted: "
 // <owner>/<name>; question the pending question's id; credential the
 // credential's name; retry_after_ms the earliest useful retry in milliseconds,
 // omitted when zero. Stop asking is denied with ask none. Current carriers
-// include config@2, messages@1, registry@3, endpoint@2 and chat@3, declared in
-// config.thrift, messages.thrift, registration.thrift and inference.thrift.
-// Other services adopt it in their scheduled versions.
+// include config@2, messages@1, registry@3, endpoint@2, chat@3 and models@1,
+// declared in config.thrift, messages.thrift, registration.thrift,
+// inference.thrift and models.thrift. Other services adopt it in their
+// scheduled versions.
 export interface RefusalDetail {
   source: RefusalSource | (string & {});
   decision: RefusalDecision;
@@ -636,9 +640,8 @@ export interface RefusalDetail {
 export type RefusalSource = (typeof RefusalSource)[keyof typeof RefusalSource];
 export declare const RefusalSource: Readonly<{ Rights: "rights"; Credentials: "credentials"; License: "license"; Terms: "terms"; Identity: "identity"; Os: "os" }>;
 
-// Deprecated native token-service request descriptor. Removal is scheduled for
-// Train B (expected 0.9.0), W2-01a.1, under TD13/TD57's stored-state and
-// declared outside-adopter retirement conditions. Secret/token/admin remain
+// Deprecated native token-service request descriptor. It is kept while stored
+// state or an outside adopter still uses it. Secret/token/admin remain
 // credential inputs checked by the service; request text never substitutes for
 // native peer identity. This descriptor does not replace the existing
 // handwritten line transport.
@@ -666,12 +669,11 @@ export interface ResourceSelector {
 export type ResourceSelectorKind = (typeof ResourceSelectorKind)[keyof typeof ResourceSelectorKind];
 export declare const ResourceSelectorKind: Readonly<{ One: "one"; All: "all" }>;
 
-// Deprecated native token-service response descriptor. Removal is scheduled for
-// Train B (expected 0.9.0), W2-01a.1, under TD13/TD57's stored-state and
-// declared outside-adopter retirement conditions. Own response fields are
-// projected without native Seen evidence. Any nonempty code/error is refusal,
-// including unknown codes. This is a common descriptor, not a replacement
-// legacy Response codec or generated service client.
+// Deprecated native token-service response descriptor. It is kept while stored
+// state or an outside adopter still uses it. Own response fields are projected
+// without native Seen evidence. Any nonempty code/error is refusal, including
+// unknown codes. This is a common descriptor, not a replacement legacy Response
+// codec or generated service client.
 export interface ResponseMetadata {
   code: string;
   error: string;
@@ -729,7 +731,7 @@ export declare class SelectorAuthorizationClient {
   listPermissionBundles(cursor: string, limit: bigint): Promise<PermissionBundlePage>;
   /** Decide the calling program's own typed permissions for 1..256 resources and an optional All collection admission, from one policy snapshot (RIGHTS-R19). Each target is the owning capability's document for the resource, which this service prepares; a caller supplies no captured evidence. The result is advisory to the caller: a resource service decides with CheckBatchFor. Asks nobody and writes nothing. */
   checkBatch(request: CheckBatchRequest): Promise<BatchDecision>;
-  /** Decide a subject's typed permissions as CheckBatch does. The receiving host must designate the calling program as the enforcer of every requested permission and of the collection admission; otherwise forbidden. Subject and caller belong to the runtime's own account, and subject is the enforcer's assertion. Asks nobody and writes nothing. */
+  /** Decide a subject's typed permissions as CheckBatch does. The receiving runtime must designate the calling program as the enforcer of every requested permission and of the collection admission; otherwise forbidden. Subject and caller belong to the runtime's own account, and subject is the enforcer's assertion. Asks nobody and writes nothing. */
   checkBatchFor(subject: Subject, request: CheckBatchRequest): Promise<BatchDecision>;
   /** Decide one exact authorization@1 action and resource for a subject with live typed blocks carried across known equivalence (RIGHTS-R20). The caller enforces the legacy action, and the concrete operation when one is supplied. It grants no typed permit. */
   checkLegacyOperationFor(subject: Subject, request: LegacyOperationRequest): Promise<Decision>;
@@ -738,6 +740,8 @@ export declare class SelectorAuthorizationClient {
 /** Existing explicit operator admission, receiving provenance and in-lock authority recheck apply. First-use methods accept no caller-supplied targets: trusted composition resolves and pins the new typed Book occurrence. Existing operator@1 completion records are preserved with their original semantics. */
 export declare class SelectorAuthorizationOperatorClient {
   constructor(transport: FrameTransport);
+  /** Set and remove a batch of rules at one observed revision. A removal with an origin leaves a later replacement in place. The Panel window's edit only (RIGHTS-O17). */
+  editSelectorRules(edit: SelectorRulesEdit): Promise<SelectorRulesResult>;
   /** List every typed rule with its setter, time, reason, expiry and bundle origin. Operator programs only. A page binds one policy revision. */
   listSelectorRules(cursor: string, limit: bigint): Promise<SelectorRulePage>;
   /** Read the one rule for a subject and an exact permission selection, addressed by the selection's retained bytes with no new target preparation. Operator programs only. */
@@ -775,8 +779,8 @@ export interface SelectorEdit {
 // Full key is definition.action plus definition.resource_profile. Service-owned
 // collection/all_effect state membership and present/future meaning. Only
 // actually served receiving selectors are advertised. Existing
-// PermissionDefinition.first_use remains the legacy projection; new selector
-// first use uses first_use_selectors.
+// PermissionDefinition.first_use remains the deprecated projection; new
+// selector first use uses first_use_selectors.
 export interface SelectorPermissionDefinition {
   definition: PermissionDefinition;
   label: string;
@@ -791,6 +795,14 @@ export interface SelectorRule {
   subject: Subject;
   selection: PermissionSelection;
   permit: boolean;
+}
+
+// Exact retained rule key. When supplied, origin restricts removal to the edit
+// that wrote the rule.
+export interface SelectorRuleKey {
+  subject: Subject;
+  selection: PermissionSelection;
+  origin: string;
 }
 
 export interface SelectorRulePage {
@@ -814,6 +826,25 @@ export interface SelectorRuleRecord {
   why: string;
   expires: string;
   bundleOrigin: BundleOrigin | null;
+}
+
+// One revision-guarded edit of at most 64 total rules across subjects.
+export interface SelectorRulesEdit {
+  expectedRevision: string;
+  set: SelectorRule[];
+  remove: SelectorRuleKey[];
+  why: string;
+}
+
+// The service assigns an origin to rules it sets. A remove whose rule has since
+// changed counts as kept.
+export interface SelectorRulesResult {
+  outcome: PolicyEditOutcome;
+  revision: string;
+  set: bigint;
+  removed: bigint;
+  kept: bigint;
+  origin: string;
 }
 
 export declare class ServiceError extends Error {
@@ -935,11 +966,17 @@ export declare function decodeSelectorPermissionDefinition(data: Uint8Array): Se
 
 export declare function decodeSelectorRule(data: Uint8Array): SelectorRule;
 
+export declare function decodeSelectorRuleKey(data: Uint8Array): SelectorRuleKey;
+
 export declare function decodeSelectorRulePage(data: Uint8Array): SelectorRulePage;
 
 export declare function decodeSelectorRuleRead(data: Uint8Array): SelectorRuleRead;
 
 export declare function decodeSelectorRuleRecord(data: Uint8Array): SelectorRuleRecord;
+
+export declare function decodeSelectorRulesEdit(data: Uint8Array): SelectorRulesEdit;
+
+export declare function decodeSelectorRulesResult(data: Uint8Array): SelectorRulesResult;
 
 export declare function decodeSubject(data: Uint8Array): Subject;
 
@@ -1035,11 +1072,17 @@ export declare function encodeSelectorPermissionDefinition(v: SelectorPermission
 
 export declare function encodeSelectorRule(v: SelectorRule): Uint8Array;
 
+export declare function encodeSelectorRuleKey(v: SelectorRuleKey): Uint8Array;
+
 export declare function encodeSelectorRulePage(v: SelectorRulePage): Uint8Array;
 
 export declare function encodeSelectorRuleRead(v: SelectorRuleRead): Uint8Array;
 
 export declare function encodeSelectorRuleRecord(v: SelectorRuleRecord): Uint8Array;
+
+export declare function encodeSelectorRulesEdit(v: SelectorRulesEdit): Uint8Array;
+
+export declare function encodeSelectorRulesResult(v: SelectorRulesResult): Uint8Array;
 
 export declare function encodeSubject(v: Subject): Uint8Array;
 
@@ -1139,11 +1182,17 @@ export declare function newSelectorPermissionDefinition(): SelectorPermissionDef
 
 export declare function newSelectorRule(): SelectorRule;
 
+export declare function newSelectorRuleKey(): SelectorRuleKey;
+
 export declare function newSelectorRulePage(): SelectorRulePage;
 
 export declare function newSelectorRuleRead(): SelectorRuleRead;
 
 export declare function newSelectorRuleRecord(): SelectorRuleRecord;
+
+export declare function newSelectorRulesEdit(): SelectorRulesEdit;
+
+export declare function newSelectorRulesResult(): SelectorRulesResult;
 
 export declare function newSubject(): Subject;
 

@@ -184,7 +184,7 @@ func TestGroupedAnswerAndExactDelegationNeverLeakWriteOverReadDeny(t *testing.T)
 	if err := f.p.RegisterAction(pairedWrite); err != nil {
 		t.Fatal(err)
 	}
-	f.enroll(t, MetaRuleLapse)
+	f.enroll(t, 0)
 	deny, permit := false, true
 	if _, err := f.p.ChangeRule(f.revision(t), f.appA, decisionAction, "output:image", RuleEdit{Permit: &deny, By: f.panel}, func() error { return nil }); err != nil {
 		t.Fatal(err)

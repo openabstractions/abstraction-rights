@@ -679,3 +679,27 @@ func ensureMixedExpiredRules(t *testing.T, withExcept, missingFirst bool) {
 		}
 	}
 }
+
+// The right to answer is given by the person's one yes (RIGHTS-R16): rules
+// written once for an installation or a declaration never carry it, though
+// it no longer expires.
+func TestEnsureRulesNeverWritesTheAnsweringRight(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "policy.json")
+	p, err := LoadDecisionPolicy(path, []string{decisionAction, MetaAnswerAction})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := subject(t)
+	by := wire.Subject{Account: s.Account, Program: s.Program}
+	rules := []wire.PolicyRule{{Subject: s, Action: MetaAnswerAction, Resource: MetaScopeApps, Permit: true}, {Subject: s, Action: decisionAction, Resource: "a", Permit: true}}
+	done, err := p.EnsureRules(context.Background(), rules, RuleEdit{By: by, Why: "installation"}, func() error { return nil })
+	if err == nil || done[0] {
+		t.Fatalf("the answering right was written once: done %v err %v", done, err)
+	}
+	if read := p.ReadRule(s, MetaAnswerAction, MetaScopeApps); read.Outcome == wire.RuleReadOutcomeFound {
+		t.Fatalf("the answering right is stored: %+v", read.Record)
+	}
+	if !done[1] {
+		t.Fatal("the ordinary rule beside it was not written")
+	}
+}

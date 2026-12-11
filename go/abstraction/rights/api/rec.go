@@ -2417,9 +2417,8 @@ const LegacyExactResourceProfile = "abstraction.rights/legacy-exact-string@1"
 
 var ResourceActions = []string{"abstraction.storage/content.read", "abstraction.storage/content.write", "abstraction.job/acceptance.submit", "abstraction.job/acceptance.cancel", "abstraction.config/user.replace", "abstraction.logging/history.read", "abstraction.model/lookup", "abstraction.router/inventory.read", "abstraction.router/route", "abstraction.storage/content.observe", "abstraction.storage/content.remove"}
 
-// Deprecated native token-service request descriptor. Removal is scheduled for
-// Train B (expected 0.9.0), W2-01a.1, under TD13/TD57's stored-state and
-// declared outside-adopter retirement conditions. Secret/token/admin remain
+// Deprecated native token-service request descriptor. It is kept while stored
+// state or an outside adopter still uses it. Secret/token/admin remain
 // credential inputs checked by the service; request text never substitutes for
 // native peer identity. This descriptor does not replace the existing
 // handwritten line transport.
@@ -2457,12 +2456,11 @@ type HoldMetadata struct {
 	Since string
 }
 
-// Deprecated native token-service response descriptor. Removal is scheduled for
-// Train B (expected 0.9.0), W2-01a.1, under TD13/TD57's stored-state and
-// declared outside-adopter retirement conditions. Own response fields are
-// projected without native Seen evidence. Any nonempty code/error is refusal,
-// including unknown codes. This is a common descriptor, not a replacement
-// legacy Response codec or generated service client.
+// Deprecated native token-service response descriptor. It is kept while stored
+// state or an outside adopter still uses it. Own response fields are projected
+// without native Seen evidence. Any nonempty code/error is refusal, including
+// unknown codes. This is a common descriptor, not a replacement legacy Response
+// codec or generated service client.
 type ResponseMetadata struct {
 	Code    string
 	Error   string
@@ -2496,7 +2494,7 @@ type Subject struct {
 
 // A point-in-time policy decision. Only permitted allows an enforcement point
 // to proceed. denied is an explicit exact deny; not_granted has no unexpired
-// exact rule; unknown_action is outside the current catalogue. Evaluated
+// exact rule; unknown_action is outside the registered actions. Evaluated
 // permitted/denied/not_granted/unknown_action decisions carry an opaque
 // revision observed with that decision. Errors carry none. No lease, token,
 // cached permission lifetime or human consent is conveyed.
@@ -2522,15 +2520,16 @@ type RevisionDecision struct {
 // <owner>/<name>; question the pending question's id; credential the
 // credential's name; retry_after_ms the earliest useful retry in milliseconds,
 // omitted when zero. Stop asking is denied with ask none. Current carriers
-// include config@2, messages@1, registry@3, endpoint@2 and chat@3, declared in
-// config.thrift, messages.thrift, registration.thrift and inference.thrift.
-// Other services adopt it in their scheduled versions.
+// include config@2, messages@1, registry@3, endpoint@2, chat@3 and models@1,
+// declared in config.thrift, messages.thrift, registration.thrift,
+// inference.thrift and models.thrift. Other services adopt it in their
+// scheduled versions.
 type RefusalDetail = oa_type_alias.RefusalDetail
 
-// One exact policy rule. Subject is the administrative target, never caller
-// proof. Account is 1..128 UTF-8 bytes; program is a normalized absolute path
-// up to 4096 bytes; action is 1..128 bytes and belongs to the current
-// catalogue; resource is 1..1024 bytes. All strings exclude control characters.
+// One exact rule. Subject is the administrative target, never caller proof.
+// Account is 1..128 UTF-8 bytes; program is a normalized absolute path up to
+// 4096 bytes; action is 1..128 bytes and belongs to the current catalogue;
+// resource is 1..1024 bytes. All strings exclude control characters.
 // permit=false is an explicit deny; revocation removes the exact rule and
 // restores not_granted.
 type PolicyRule struct {
@@ -2628,10 +2627,10 @@ type CatalogEntry struct {
 	RegisteredAt string
 }
 
-// Operator-declared description of a stable app feature. feature_app names the
-// described app, never the grant/decision subject. app_label and description
-// are trimmed control-free UTF-8 text of 1..128 and 1..512 bytes. declared_risk
-// is trimmed 1..32 bytes of display metadata: routine, sensitive,
+// An operator's description of a stable application feature. feature_app names
+// the described app, never the grant/decision subject. app_label and
+// description are trimmed control-free UTF-8 text of 1..128 and 1..512 bytes.
+// declared_risk is trimmed 1..32 bytes of display metadata: routine, sensitive,
 // administrative and unknown align existing words; unfamiliar words have
 // unknown interpretation. Risk text changes no authorization, question tier or
 // answerer authority. Metadata establishes no code behavior or vendor trust.
@@ -2895,8 +2894,8 @@ type BatchDecision struct {
 // Full key is definition.action plus definition.resource_profile. Service-owned
 // collection/all_effect state membership and present/future meaning. Only
 // actually served receiving selectors are advertised. Existing
-// PermissionDefinition.first_use remains the legacy projection; new selector
-// first use uses first_use_selectors.
+// PermissionDefinition.first_use remains the deprecated projection; new
+// selector first use uses first_use_selectors.
 type SelectorPermissionDefinition struct {
 	Definition         PermissionDefinition
 	Label              string
@@ -3008,6 +3007,33 @@ type SelectorEdit struct {
 	BundleOrigin *BundleOrigin
 }
 
+// Exact retained rule key. When supplied, origin restricts removal to the edit
+// that wrote the rule.
+type SelectorRuleKey struct {
+	Subject   Subject
+	Selection PermissionSelection
+	Origin    string
+}
+
+// One revision-guarded edit of at most 64 total rules across subjects.
+type SelectorRulesEdit struct {
+	ExpectedRevision string
+	Set              []SelectorRule
+	Remove           []SelectorRuleKey
+	Why              string
+}
+
+// The service assigns an origin to rules it sets. A remove whose rule has since
+// changed counts as kept.
+type SelectorRulesResult struct {
+	Outcome  PolicyEditOutcome
+	Revision string
+	Set      int64
+	Removed  int64
+	Kept     int64
+	Origin   string
+}
+
 // Old exact authority plus an optional receiver-known concrete effect. Trusted
 // compiled capability equivalence validates the supplied effect against this
 // old operation and its fixed collection. Original legacy authority and live
@@ -3029,9 +3055,10 @@ type LegacyOperationRequest struct {
 // <owner>/<name>; question the pending question's id; credential the
 // credential's name; retry_after_ms the earliest useful retry in milliseconds,
 // omitted when zero. Stop asking is denied with ask none. Current carriers
-// include config@2, messages@1, registry@3, endpoint@2 and chat@3, declared in
-// config.thrift, messages.thrift, registration.thrift and inference.thrift.
-// Other services adopt it in their scheduled versions.
+// include config@2, messages@1, registry@3, endpoint@2, chat@3 and models@1,
+// declared in config.thrift, messages.thrift, registration.thrift,
+// inference.thrift and models.thrift. Other services adopt it in their
+// scheduled versions.
 type EndpointRefusalDetail struct {
 	Source       EndpointRefusalSource
 	Decision     EndpointRefusalDecision
@@ -3250,6 +3277,10 @@ type oaSelectorAuthorizationCheckLegacyOperationForArguments struct {
 	Request LegacyOperationRequest
 }
 
+type oaSelectorAuthorizationOperatorEditSelectorRulesArguments struct {
+	Edit SelectorRulesEdit
+}
+
 type oaSelectorAuthorizationOperatorListSelectorRulesArguments struct {
 	Cursor string
 	Limit  int64
@@ -3433,6 +3464,10 @@ type oaSelectorAuthorizationCheckBatchForResult struct {
 
 type oaSelectorAuthorizationCheckLegacyOperationForResult struct {
 	Value Decision
+}
+
+type oaSelectorAuthorizationOperatorEditSelectorRulesResult struct {
+	Value SelectorRulesResult
 }
 
 type oaSelectorAuthorizationOperatorListSelectorRulesResult struct {
@@ -5458,6 +5493,162 @@ func encSelectorEdit(out []byte, v *SelectorEdit, depth int) []byte {
 	return append(out, '}')
 }
 
+func encSelectorRuleKey(out []byte, v *SelectorRuleKey, depth int) []byte {
+	if n := len(v.Origin); n != 0 && (n < 1 || n > 128) {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Origin {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "subject")
+	out = append(out, ':', ' ')
+	out = encSubject(out, &v.Subject, depth+1)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "selection")
+	out = append(out, ':', ' ')
+	out = encPermissionSelection(out, &v.Selection, depth+1)
+	if v.Origin != "" {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "origin")
+		out = append(out, ':', ' ')
+		out = esc(out, v.Origin)
+	}
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encSelectorRulesEdit(out []byte, v *SelectorRulesEdit, depth int) []byte {
+	if n := len(v.ExpectedRevision); n > 128 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.ExpectedRevision {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.Set); n > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.Remove); n > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.Why); n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Why {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "expected_revision")
+	out = append(out, ':', ' ')
+	out = esc(out, v.ExpectedRevision)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "set")
+	out = append(out, ':', ' ')
+	out = encList(out, v.Set, depth+1, encSelectorRule)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "remove")
+	out = append(out, ':', ' ')
+	out = encList(out, v.Remove, depth+1, encSelectorRuleKey)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "why")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Why)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encSelectorRulesResult(out []byte, v *SelectorRulesResult, depth int) []byte {
+	if n := len(v.Revision); n > 128 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Revision {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if v.Set < 0 || v.Set > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if v.Removed < 0 || v.Removed > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if v.Kept < 0 || v.Kept > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.Origin); n > 128 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Origin {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if !(v.Outcome).Known() {
+		panic(&Refusal{Word: "bad_enum", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "outcome")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Outcome.String())
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "revision")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Revision)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "set")
+	out = append(out, ':', ' ')
+	out = num(out, v.Set)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "removed")
+	out = append(out, ':', ' ')
+	out = num(out, v.Removed)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "kept")
+	out = append(out, ':', ' ')
+	out = num(out, v.Kept)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "origin")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Origin)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
 func encLegacyOperationRequest(out []byte, v *LegacyOperationRequest, depth int) []byte {
 	out = append(out, '{')
 	out = append(out, '\n')
@@ -6470,6 +6661,18 @@ func encOASelectorAuthorizationCheckLegacyOperationForArguments(out []byte, v *o
 	return append(out, '}')
 }
 
+func encOASelectorAuthorizationOperatorEditSelectorRulesArguments(out []byte, v *oaSelectorAuthorizationOperatorEditSelectorRulesArguments, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "edit")
+	out = append(out, ':', ' ')
+	out = encSelectorRulesEdit(out, &v.Edit, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
 func encOASelectorAuthorizationOperatorListSelectorRulesArguments(out []byte, v *oaSelectorAuthorizationOperatorListSelectorRulesArguments, depth int) []byte {
 	out = append(out, '{')
 	out = append(out, '\n')
@@ -7101,6 +7304,18 @@ func encOASelectorAuthorizationCheckLegacyOperationForResult(out []byte, v *oaSe
 	out = esc(out, "value")
 	out = append(out, ':', ' ')
 	out = encDecision(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOASelectorAuthorizationOperatorEditSelectorRulesResult(out []byte, v *oaSelectorAuthorizationOperatorEditSelectorRulesResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encSelectorRulesResult(out, &v.Value, depth+1)
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -12729,6 +12944,355 @@ func (r *reader) decodeSelectorEdit() (*SelectorEdit, error) {
 	return v, nil
 }
 
+func (r *reader) decodeSelectorRuleKey() (*SelectorRuleKey, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &SelectorRuleKey{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "subject":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeSubject()
+				if err != nil {
+					return nil, err
+				}
+				v.Subject = *x
+			case "selection":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.decodePermissionSelection()
+				if err != nil {
+					return nil, err
+				}
+				v.Selection = *x
+			case "origin":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Origin = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&3 != 3 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Origin); n != 0 && (n < 1 || n > 128) {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Origin {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	return v, nil
+}
+
+func (r *reader) decodeSelectorRulesEdit() (*SelectorRulesEdit, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &SelectorRulesEdit{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "expected_revision":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.ExpectedRevision = x
+			case "set":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := decodeList(r, (*reader).decodeSelectorRule)
+				if err != nil {
+					return nil, err
+				}
+				v.Set = x
+			case "remove":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := decodeList(r, (*reader).decodeSelectorRuleKey)
+				if err != nil {
+					return nil, err
+				}
+				v.Remove = x
+			case "why":
+				if seen&8 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 8
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Why = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&15 != 15 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.ExpectedRevision); n > 128 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.ExpectedRevision {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.Set); n > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.Remove); n > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.Why); n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Why {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	return v, nil
+}
+
+func (r *reader) decodeSelectorRulesResult() (*SelectorRulesResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &SelectorRulesResult{}
+	var unknownKeys map[string]bool
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "outcome":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				word, ok := ParsePolicyEditOutcome(x)
+				if !ok {
+					return nil, r.refuse("bad_enum")
+				}
+				v.Outcome = word
+			case "revision":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Revision = x
+			case "set":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.Set = x
+			case "removed":
+				if seen&8 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 8
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.Removed = x
+			case "kept":
+				if seen&16 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 16
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.Kept = x
+			case "origin":
+				if seen&32 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 32
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Origin = x
+			default:
+				if unknownKeys[key] {
+					return nil, r.refuse("duplicate_key")
+				}
+				if unknownKeys == nil {
+					unknownKeys = map[string]bool{}
+				}
+				unknownKeys[key] = true
+				if err := r.skipValue(); err != nil {
+					return nil, err
+				}
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&63 != 63 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Revision); n > 128 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Revision {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if v.Set < 0 || v.Set > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	if v.Removed < 0 || v.Removed > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	if v.Kept < 0 || v.Kept > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.Origin); n > 128 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Origin {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if !(v.Outcome).Known() {
+		return nil, r.refuse("bad_enum")
+	}
+	return v, nil
+}
+
 func (r *reader) decodeLegacyOperationRequest() (*LegacyOperationRequest, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -15619,6 +16183,65 @@ func (r *reader) decodeOASelectorAuthorizationCheckLegacyOperationForArguments()
 	return v, nil
 }
 
+func (r *reader) decodeOASelectorAuthorizationOperatorEditSelectorRulesArguments() (*oaSelectorAuthorizationOperatorEditSelectorRulesArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaSelectorAuthorizationOperatorEditSelectorRulesArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "edit":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeSelectorRulesEdit()
+				if err != nil {
+					return nil, err
+				}
+				v.Edit = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
 func (r *reader) decodeOASelectorAuthorizationOperatorListSelectorRulesArguments() (*oaSelectorAuthorizationOperatorListSelectorRulesArguments, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -18229,6 +18852,65 @@ func (r *reader) decodeOASelectorAuthorizationCheckLegacyOperationForResult() (*
 	return v, nil
 }
 
+func (r *reader) decodeOASelectorAuthorizationOperatorEditSelectorRulesResult() (*oaSelectorAuthorizationOperatorEditSelectorRulesResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaSelectorAuthorizationOperatorEditSelectorRulesResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeSelectorRulesResult()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
 func (r *reader) decodeOASelectorAuthorizationOperatorListSelectorRulesResult() (*oaSelectorAuthorizationOperatorListSelectorRulesResult, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -19065,6 +19747,27 @@ func ToJSON(v any) (out []byte, err error) {
 			return nil, &Refusal{Word: "wrong_type"}
 		}
 		return encSelectorEdit(nil, v, 0), nil
+	case SelectorRuleKey:
+		return encSelectorRuleKey(nil, &v, 0), nil
+	case *SelectorRuleKey:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encSelectorRuleKey(nil, v, 0), nil
+	case SelectorRulesEdit:
+		return encSelectorRulesEdit(nil, &v, 0), nil
+	case *SelectorRulesEdit:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encSelectorRulesEdit(nil, v, 0), nil
+	case SelectorRulesResult:
+		return encSelectorRulesResult(nil, &v, 0), nil
+	case *SelectorRulesResult:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encSelectorRulesResult(nil, v, 0), nil
 	case LegacyOperationRequest:
 		return encLegacyOperationRequest(nil, &v, 0), nil
 	case *LegacyOperationRequest:
@@ -19780,6 +20483,48 @@ func FromJSON(data []byte, v any) error {
 			return &Refusal{Word: "wrong_type"}
 		}
 		x, err := r.decodeSelectorEdit()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
+	case *SelectorRuleKey:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeSelectorRuleKey()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
+	case *SelectorRulesEdit:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeSelectorRulesEdit()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
+	case *SelectorRulesResult:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeSelectorRulesResult()
 		if err != nil {
 			return err
 		}
@@ -23706,6 +24451,7 @@ func (d *SelectorAuthorizationDispatcher) invokeCheckLegacyOperationFor(h Select
 }
 
 type SelectorAuthorizationOperator interface {
+	EditSelectorRules(edit SelectorRulesEdit) (SelectorRulesResult, error)
 	ListSelectorRules(cursor string, limit int64) (SelectorRulePage, error)
 	ReadSelectorRule(subject Subject, selection PermissionSelection) (SelectorRuleRead, error)
 	SetSelectorRule(expectedRevision string, rule SelectorRule, ttlMs int64, why string) (SelectorEdit, error)
@@ -23757,6 +24503,8 @@ func (d *SelectorAuthorizationOperatorDispatcher) RemoteMethodProfile(contract, 
 		return "local", false
 	}
 	switch method {
+	case "EditSelectorRules":
+		return "local", true
 	case "ListSelectorRules":
 		return "local", true
 	case "ReadSelectorRule":
@@ -23775,6 +24523,48 @@ func (d *SelectorAuthorizationOperatorDispatcher) RemoteMethodProfile(contract, 
 		return "local", true
 	}
 	return "local", false
+}
+func (c *SelectorAuthorizationOperatorClient) EditSelectorRules(edit SelectorRulesEdit) (result SelectorRulesResult, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaSelectorAuthorizationOperatorEditSelectorRulesArguments{Edit: edit}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.rights/operator@2", Method: "EditSelectorRules", Arguments: Raw(encOASelectorAuthorizationOperatorEditSelectorRulesArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaSelectorAuthorizationOperatorEditSelectorRulesResult
+	decoded, err = r.decodeOASelectorAuthorizationOperatorEditSelectorRulesResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
 }
 func (c *SelectorAuthorizationOperatorClient) ListSelectorRules(cursor string, limit int64) (result SelectorRulePage, err error) {
 	defer func() {
@@ -24143,7 +24933,7 @@ func (d *SelectorAuthorizationOperatorDispatcher) ServiceContract() string {
 
 // DescribeServiceDefinitionHash is gen --hash over the canonical service definition.
 func (d *SelectorAuthorizationOperatorDispatcher) DescribeServiceDefinitionHash() string {
-	return "sha256:344e51e2af488dccd9c95c1054488c7918cf60b8cfbc77af905503fb94bfbdab"
+	return "sha256:e131e48493323681fd9949e55ed748eb17f1d313c91a48e789aed802af1bc6f7"
 }
 func (d *SelectorAuthorizationOperatorDispatcher) WriteFrame(frame []byte) error {
 	v, err := servicePayload(frame)
@@ -24154,6 +24944,8 @@ func (d *SelectorAuthorizationOperatorDispatcher) WriteFrame(frame []byte) error
 		return DispatchError("unknown_service")
 	}
 	switch v.Method {
+	case "EditSelectorRules":
+		return DispatchError("wrong_mode")
 	case "ListSelectorRules":
 		return DispatchError("wrong_mode")
 	case "ReadSelectorRule":
@@ -24198,6 +24990,21 @@ func (d *SelectorAuthorizationOperatorDispatcher) ExchangeFrameContext(ctx conte
 		return serviceReply(v, "", DispatchError("unknown_service"))
 	}
 	switch v.Method {
+	case "EditSelectorRules":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOASelectorAuthorizationOperatorEditSelectorRulesArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeEditSelectorRules(h, args)
+		return serviceReply(v, payload, err)
 	case "ListSelectorRules":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
 		r.ws()
@@ -24321,6 +25128,39 @@ func (d *SelectorAuthorizationOperatorDispatcher) ExchangeFrameContext(ctx conte
 	default:
 		return serviceReply(v, "", DispatchError("unknown_method"))
 	}
+}
+func (d *SelectorAuthorizationOperatorDispatcher) invokeEditSelectorRules(h SelectorAuthorizationOperator, args *oaSelectorAuthorizationOperatorEditSelectorRulesArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.rights/operator@2", "EditSelectorRules", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result SelectorRulesResult
+	result, err = h.EditSelectorRules(args.Edit)
+	if err != nil {
+		return
+	}
+	value := oaSelectorAuthorizationOperatorEditSelectorRulesResult{Value: result}
+	payload = Raw(encOASelectorAuthorizationOperatorEditSelectorRulesResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOASelectorAuthorizationOperatorEditSelectorRulesResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
 }
 func (d *SelectorAuthorizationOperatorDispatcher) invokeListSelectorRules(h SelectorAuthorizationOperator, args *oaSelectorAuthorizationOperatorListSelectorRulesArguments) (payload Raw, err error) {
 	defer func() {
@@ -24848,6 +25688,21 @@ func DecodeSelectorEditAt(in []byte,depth,limit int)(*SelectorEdit,int,error){r:
 func EncodeSelectorEditAt(v *SelectorEdit,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encSelectorEdit(nil,v,depth);if _,_,e:=DecodeSelectorEditAt(out,depth,64);e!=nil{panic(e)};return out}
 func EncodeSelectorEdit(v *SelectorEdit)[]byte{return append(EncodeSelectorEditAt(v,0),"\n"...)}
 func DecodeSelectorEdit(in []byte)(*SelectorEdit,error){v,n,e:=DecodeSelectorEditAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
+func DecodeSelectorRuleKeyAt(in []byte,depth,limit int)(*SelectorRuleKey,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeSelectorRuleKey();return v,r.pos,e}
+func EncodeSelectorRuleKeyAt(v *SelectorRuleKey,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encSelectorRuleKey(nil,v,depth);if _,_,e:=DecodeSelectorRuleKeyAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodeSelectorRuleKey(v *SelectorRuleKey)[]byte{return append(EncodeSelectorRuleKeyAt(v,0),"\n"...)}
+func DecodeSelectorRuleKey(in []byte)(*SelectorRuleKey,error){v,n,e:=DecodeSelectorRuleKeyAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
+func DecodeSelectorRulesEditAt(in []byte,depth,limit int)(*SelectorRulesEdit,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeSelectorRulesEdit();return v,r.pos,e}
+func EncodeSelectorRulesEditAt(v *SelectorRulesEdit,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encSelectorRulesEdit(nil,v,depth);if _,_,e:=DecodeSelectorRulesEditAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodeSelectorRulesEdit(v *SelectorRulesEdit)[]byte{return append(EncodeSelectorRulesEditAt(v,0),"\n"...)}
+func DecodeSelectorRulesEdit(in []byte)(*SelectorRulesEdit,error){v,n,e:=DecodeSelectorRulesEditAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
+func DecodeSelectorRulesResultAt(in []byte,depth,limit int)(*SelectorRulesResult,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeSelectorRulesResult();return v,r.pos,e}
+func EncodeSelectorRulesResultAt(v *SelectorRulesResult,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encSelectorRulesResult(nil,v,depth);if _,_,e:=DecodeSelectorRulesResultAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodeSelectorRulesResult(v *SelectorRulesResult)[]byte{return append(EncodeSelectorRulesResultAt(v,0),"\n"...)}
+func DecodeSelectorRulesResult(in []byte)(*SelectorRulesResult,error){v,n,e:=DecodeSelectorRulesResultAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
 
 func DecodeLegacyOperationRequestAt(in []byte,depth,limit int)(*LegacyOperationRequest,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeLegacyOperationRequest();return v,r.pos,e}
 func EncodeLegacyOperationRequestAt(v *LegacyOperationRequest,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encLegacyOperationRequest(nil,v,depth);if _,_,e:=DecodeLegacyOperationRequestAt(out,depth,64);e!=nil{panic(e)};return out}

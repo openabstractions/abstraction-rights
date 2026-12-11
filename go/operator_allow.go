@@ -34,11 +34,9 @@ type operatorAllowReceipt struct {
 // calling it and supplies every retained ID. Ordinary setters create no proof.
 // A completed ID conflicts without rewriting rights, including after revocation.
 //
-// An enrollment asked at first use (RIGHTS-R16) is the one exception to a
-// permanent permit: its single meta-rule carries exactly MetaRuleLapse, as
-// the operator UI writes it, and no question identity, so an answerer's
-// Undo can never reach it. Its completion proof is recorded as for any
-// other allow.
+// An enrollment asked at first use (RIGHTS-R16) is a single meta-rule with
+// no question identity, so an answerer's Undo can never reach it. Its
+// completion proof is recorded as for any other allow.
 func (p *DecisionPolicy) ApplyFirstUseAllow(ctx context.Context, expected string, rules []wire.PolicyRule, edit RuleEdit, id string, retained []string, authorize func() error) (wire.PolicyEdit, error) {
 	work, err := p.beginDecisionEdit(ctx)
 	if err != nil {
@@ -48,7 +46,7 @@ func (p *DecisionPolicy) ApplyFirstUseAllow(ctx context.Context, expected string
 	meta := len(rules) == 1 && IsMetaRule(rules[0].Action, rules[0].Resource)
 	receipt, ok := firstUseAllowReceipt(id, retained)
 	if !ok || edit.Permit == nil || !*edit.Permit || edit.PreserveOtherSetter ||
-		!(edit.TTL == 0 && !meta || meta && edit.TTL == MetaRuleLapse) || !edit.Deadline.IsZero() {
+		edit.TTL != 0 || !edit.Deadline.IsZero() {
 		return wire.PolicyEdit{Outcome: wire.PolicyEditOutcomeInvalid}, nil
 	}
 	if !meta {

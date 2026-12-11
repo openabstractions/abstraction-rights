@@ -25,7 +25,9 @@ var armDecisionHold = func(path string) (*watch.DirHold, error) {
 // CheckState drops the held bytes and reads the file for that caller. An
 // overflowed notification counts as a change. A folder that
 // cannot be held, and every platform without a hold, holds nothing: every
-// decision reads the file.
+// decision reads the file. In the product one policy owns the file: the
+// runtime holding the account's state claim loads it once and saves every
+// change itself.
 type heldDecision struct {
 	mu     sync.Mutex
 	hold   *watch.DirHold
